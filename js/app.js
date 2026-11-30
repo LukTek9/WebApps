@@ -112,7 +112,20 @@ function createToolCard(tool) {
 
   card.append(icon, title, desc);
   card.addEventListener('click', () => openTool(tool.id));
+  bindMiddleClickNewTab(card, `#${tool.id}`);
   return card;
+}
+
+/** Clic molette : ouvre la page correspondante dans un nouvel onglet. */
+function bindMiddleClickNewTab(element, hash = '') {
+  element.addEventListener('mousedown', (event) => {
+    if (event.button === 1) event.preventDefault(); // bloque l'autoscroll
+  });
+  element.addEventListener('auxclick', (event) => {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    window.open(`${location.pathname}${location.search}${hash}`, '_blank', 'noopener');
+  });
 }
 
 /* ---------- Recherche floue ---------- */
@@ -411,6 +424,8 @@ function closeTool() {
 setActiveThemeColor(state.category);
 els.back.addEventListener('click', closeTool);
 els.brand.addEventListener('click', closeTool);
+bindMiddleClickNewTab(els.back);
+bindMiddleClickNewTab(els.brand);
 els.search.addEventListener('submit', (event) => event.preventDefault());
 els.searchInput.addEventListener('input', () => {
   state.query = els.searchInput.value;
