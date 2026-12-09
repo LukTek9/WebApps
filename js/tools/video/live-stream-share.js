@@ -122,6 +122,14 @@ function preferCodec(sdp, codec) {
   return lines.join('\r\n');
 }
 
+/**
+ * H264 : Firefox annonce le niveau 3.1 (profile-level-id …1f), plafond 1280×720 à 30 i/s respecté par l'encodeur.
+ * Annonce le niveau 5.2 (…34, jusqu'à 4K 60 i/s) dans l'offre et la réponse ; les décodeurs l'acceptent.
+ */
+function raiseH264Level(sdp) {
+  return sdp.replace(/(profile-level-id=[0-9a-f]{4})([0-9a-f]{2})/gi, (m, head, lvl) => (parseInt(lvl, 16) < 0x34 ? head + '34' : m));
+}
+
 /** Débit de départ (Chrome / Edge) dans la réponse du spectateur : évite une montée lente depuis ~300 kb/s. */
 function startBitrate(sdp, kbps) {
   if (!kbps) return sdp;
@@ -338,7 +346,7 @@ function onViewerConnect(conn) {
     if (!s || s.state !== 'live') return;
     const codec = s.cfg.codec;
     try { conn.send({ t: 'cfg', kbps: s.cfg.kbps }); } catch { /* ignoré */ }
-    v.call = s.peer.call(conn.peer, s.stream, { sdpTransform: (sdp) => preferCodec(sdp, codec) });
+    v.call = s.peer.call(conn.peer, s.stream, { sdpTransform: (sdp) => raiseH264Level(preferCodec(sdp, codec)) });
     const pc = v.call.peerConnection;
     if (pc) {
       const tune = () => { if (s && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected')) applySenderParams(pc, s.cfg); };
@@ -431,7 +439,7 @@ async function watch() {
       if (s?.peer !== peer) { call.close(); return; }
       s.call = call;
       const kbps = s.hostKbps;
-      call.answer(undefined, { sdpTransform: (sdp) => startBitrate(sdp, kbps) });
+      call.answer(undefined, { sdpTransform: (sdp) => raiseH264Level(startBitrate(sdp, kbps)) });
       call.on('stream', (stream) => {
         if (s?.peer !== peer) return;
         clearTimeout(timer);
@@ -525,6 +533,55 @@ function teardown() {
   s.code = ''; s.link = '';
 }
 
+/** Plafond de la source : capture en cours (getCapabilities / getSettings), sinon écran actuel (pixels physiques). */
+function sourceLimits() {
+  const vt = s.stream?.getVideoTracks()[0];
+  if (vt) {
+    const caps = vt.getCapabilities?.() || {};
+    const set = vt.getSettings?.() || {};
+    const ok = (n) => Number.isFinite(n) && n > 0 && n < 100000;
+    const h = ok(caps.height?.max) ? caps.height.max : (set.height || 0);
+    const w = ok(caps.width?.max) ? caps.width.max : (set.width || 0);
+    const fps = ok(caps.frameRate?.max) ? caps.frameRate.max : 0;
+    return { w, h, fps };
+  }
+  if (s.source === 'screen') {
+    const dpr = window.devicePixelRatio || 1;
+    return { w: Math.round(screen.width * dpr), h: Math.round(screen.height * dpr), fps: 0 };
+  }
+  return { w: 0, h: 0, fps: 0 }; // webcam non ouverte : capacités inconnues
+}
+
+/** Grise les options que la source, l'écran ou le navigateur ne peuvent pas respecter. */
+function applyLimits() {
+  const lim = sourceLimits();
+  const tooBig = (res) => lim.h && RES[res] && RES[res][1] > lim.h + 8;
+  const tooFast = (fps) => lim.fps && Number(fps) > lim.fps + 1;
+  const tipRes = lim.h ? `Au-delà de la source (${lim.w}×${lim.h})` : '';
+  for (const o of q('res').options) { const off = tooBig(o.value); o.disabled = off; o.title = off ? tipRes : ''; }
+  for (const o of q('fps').options) { const off = tooFast(o.value); o.disabled = off; o.title = off ? `Au-delà de la source (${Math.round(lim.fps)} i/s)` : ''; }
+  for (const o of q('preset').options) {
+    const p = PRESETS[o.value];
+    o.disabled = !!p && (tooBig(p.res) || tooFast(p.fps));
+  }
+  if (q('res').selectedOptions[0]?.disabled) { q('res').value = 'source'; q('preset').value = 'custom'; }
+  if (q('fps').selectedOptions[0]?.disabled) {
+    const ok = [...q('fps').options].filter((o) => !o.disabled).pop();
+    if (ok) q('fps').value = ok.value;
+    q('preset').value = 'custom';
+  }
+  if (q('preset').selectedOptions[0]?.disabled) q('preset').value = 'custom';
+
+  const notes = [];
+  if (lim.h && [...q('res').options].some((o) => o.disabled)) notes.push(`résolutions au-delà de la source (${lim.w}×${lim.h}) indisponibles`);
+  if (lim.fps && [...q('fps').options].some((o) => o.disabled)) notes.push(`images/s limitées à ${Math.round(lim.fps)} par la source`);
+  if (!s.sup.sysAudio) notes.push('audio système : Chrome / Edge uniquement');
+  if (!s.sup.priority) notes.push('priorité : non prise en charge par ce navigateur');
+  if (!s.sup.mic) notes.push('aucun microphone détecté');
+  q('limits').textContent = notes.length ? 'Grisé : ' + notes.join(' · ') + '.' : '';
+  q('limits').hidden = !notes.length;
+}
+
 function updateControls() {
   if (!s) return;
   const st = s.state;
@@ -544,8 +601,12 @@ function updateControls() {
   // Réglages modifiables en direct : préréglage, résolution, i/s, débits, priorité. Source, audio, codec : avant le démarrage.
   const lockLive = !(idle || st === 'live');
   ['preset', 'res', 'fps', 'kbps', 'kbps-range', 'priority', 'abps'].forEach((id) => { q(id).disabled = lockLive || !s.ready; });
-  ['codec', 'mic'].forEach((id) => { q(id).disabled = !idle || !s.ready; });
-  q('sys').disabled = !idle || !s.ready || s.source !== 'screen';
+  q('codec').disabled = !idle || !s.ready;
+  q('mic').disabled = !idle || !s.ready || !s.sup.mic;
+  q('priority').disabled = lockLive || !s.ready || !s.sup.priority;
+  q('sys').disabled = !idle || !s.ready || s.source !== 'screen' || !s.sup.sysAudio;
+  if (!s.sup.sysAudio) q('sys').checked = false;
+  if (!s.sup.mic) q('mic').checked = false;
   q('apply').hidden = st !== 'live';
   q('start').disabled = !idle || !s.ready;
   q('stop').disabled = st !== 'live';
@@ -559,6 +620,7 @@ function updateControls() {
   q('watch-stage').classList.toggle('has-preview', st === 'watching');
   q('watch-stats').hidden = st !== 'watching';
   if (st === 'live') renderViewers();
+  if (host) applyLimits();
 }
 
 /* ==========================================================================
@@ -641,6 +703,7 @@ function template(codecs) {
         <label class="scrrec-check"><input type="checkbox" id="lstream-sys" checked> Audio système / onglet (si disponible)</label>
         <label class="scrrec-check"><input type="checkbox" id="lstream-mic"> Microphone</label>
       </div>
+      <p class="scrrec-hint" id="lstream-limits" hidden></p>
       <p class="scrrec-hint">Le débit max est un plafond : il baisse automatiquement si votre connexion ou celle du spectateur ne suit pas. Chaque spectateur consomme ce débit en envoi.</p>
     </div>
 
@@ -720,6 +783,11 @@ export function mount(container, ctx) {
     state: 'idle', // idle | starting | live | connecting | watching
     cfg: null, peer: null, stream: null, tracks: [], ac: null, code: '', link: '',
     viewers: new Map(), call: null, conn: null, hostKbps: 0, hwCodec: '',
+    sup: {
+      sysAudio: /Chrome\/|Edg\//.test(navigator.userAgent) && !/Firefox\//.test(navigator.userAgent),
+      priority: typeof MediaStreamTrack !== 'undefined' && 'contentHint' in MediaStreamTrack.prototype,
+      mic: !!md?.getUserMedia,
+    },
     statsTimer: 0, lastBytes: null, lastT: 0,
     listeners: new AbortController(),
   };
@@ -772,6 +840,15 @@ export function mount(container, ctx) {
     hw.forEach((c) => { const o = s.root.querySelector(`#lstream-codec option[value="${c}"]`); if (o) o.textContent = `${c} (carte graphique)`; });
     q('codec-auto').textContent = s.hwCodec ? `Automatique (${s.hwCodec}, carte graphique)` : 'Automatique';
   });
+
+  // Périphériques présents (sans demander d'autorisation) : webcam / micro absents → grisés.
+  md?.enumerateDevices?.().then((devs) => {
+    if (s !== st || !devs.length) return;
+    s.sup.mic = devs.some((d) => d.kind === 'audioinput');
+    s.avail.cam = s.avail.cam && devs.some((d) => d.kind === 'videoinput');
+    if (s.source === 'cam' && !s.avail.cam && s.avail.screen) s.source = 'screen';
+    updateControls();
+  }).catch(() => {});
 
   function readyMsg() {
     if (!ready) return unsupportedMsg;
