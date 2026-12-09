@@ -3661,6 +3661,17 @@ select option {
 .lstream-stat { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .lstream-stat strong { color: var(--color-text); font-variant-numeric: tabular-nums; }
 
+/* ===== Outil : Transfert de fichiers par code (.ftx-*, réutilise .security-tools__*, .data-tools__part, .fcmp-progress) — token : --theme-accent ===== */
+.ftx [hidden] { display: none; }
+.ftx .ftx-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.ftx .ftx-row > input { flex: 1; min-width: 10rem; }
+.ftx-share { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px dashed var(--theme-accent); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--theme-accent) 6%, var(--color-surface)); }
+.ftx-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: clamp(1.75rem, 6vw, 2.5rem); font-weight: var(--font-weight-bold); letter-spacing: 0.2em; color: var(--theme-accent); user-select: all; }
+.ftx .ftx-row > .ftx-code-input { flex: 0 1 12ch; min-width: 9ch; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: var(--font-size-xl); letter-spacing: 0.2em; text-transform: uppercase; }
+.ftx-file > div strong { overflow-wrap: anywhere; }
+.ftx-file .fcmp-progress { grid-column: 1 / -1; }
+.ftx .data-tools__parts:empty { display: none; }
+
 /* ---------- Dynamic category theme ---------- */
 .site-header {
   background: color-mix(in srgb, var(--theme-accent) 6%, var(--color-surface));
