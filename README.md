@@ -1,6 +1,6 @@
 # WebApp Tools
 
-WebApp Tools est une boîte à outils web en français regroupant **127 outils** dans une interface responsive. Chaque outil s'ouvre dans un espace de travail dédié sans quitter la page.
+WebApp Tools est une boîte à outils web en français regroupant **128 outils** dans une interface responsive. Chaque outil s'ouvre dans un espace de travail dédié sans quitter la page.
 
 ## Fonctionnalités
 
@@ -147,10 +147,11 @@ WebApp Tools est une boîte à outils web en français regroupant **127 outils**
 - Convertisseur SVG vers PNG / WebP
 - Optimiseur SVG
 
-### Données (11)
+### Données (12)
 
 - Compresseur d
 - Créateur & Extracteur ZIP
+- Transfert de fichiers par code
 - Déduplicateur de listes
 - Visualiseur et analyseur CSV
 - Lecteur de métadonnées EXIF
@@ -184,7 +185,7 @@ Les fichiers ouverts dans les outils ne sont pas envoyés à un serveur par l'ap
 - PDF.js, pdf-lib et Tesseract.js selon l'outil
 - FFmpeg.wasm pour les traitements vidéo
 - jsQR comme solution de repli du lecteur QR
-- PeerJS pour la diffusion en direct : la mise en relation passe par le serveur public PeerJS, la vidéo circule en pair à pair (WebRTC)
+- PeerJS pour la diffusion en direct et le transfert de fichiers : la mise en relation passe par le serveur public PeerJS, la vidéo et les fichiers circulent en pair à pair (WebRTC)
 
 Une connexion réseau peut donc être nécessaire lors du premier chargement de ces dépendances. Les ressources disponibles hors ligne dépendent du navigateur et de son cache.
 
@@ -225,7 +226,7 @@ index.html              Page principale et workspace
 css/theme.css           Variables, thème et mise en page
 js/app.js               Recherche, filtres, navigation et lazy loading
 js/animations.js        Animations GSAP
-js/tools.config.js      Registre des catégories et des 127 outils
+js/tools.config.js      Registre des catégories et des 128 outils
 js/tools/               Modules indépendants et runtime partagé des outils
 update_and_push.ps1     Mise à jour de l'état du projet et synchronisation Git
 UPDATE_AND_PUSH.bat     Lanceur Windows du script PowerShell

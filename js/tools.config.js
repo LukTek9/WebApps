@@ -67,6 +67,14 @@ export const tools = [
     module: () => import('./tools/data/zip-archiver.js'),
   },
   {
+    id: 'file-transfer',
+    name: 'Transfert de fichiers par code',
+    category: 'data',
+    icon: 'send',
+    description: 'Envoyez des fichiers de tout format et de toute taille vers un autre appareil avec un code à 6 caractères, en pair à pair chiffré (WebRTC), sans stockage sur un serveur.',
+    module: () => import('./tools/data/file-transfer.js'),
+  },
+  {
     id: 'image-resizer',
     name: "Redimensionneur d'images",
     category: 'image',
