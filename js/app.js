@@ -383,7 +383,8 @@ async function openTool(id) {
   setActiveThemeColor(tool.category);
   els.home.hidden = true;
   els.workspace.hidden = false;
-  initCategoryScrollBg(null);
+  // Même fond que la page de la catégorie de l'outil (couleur + motif).
+  initCategoryScrollBg(null, categories.find((c) => c.id === tool.category));
   animateWorkspaceEnter(els.workspace);
   els.title.textContent = tool.name;
   showStatus('Chargement…');
