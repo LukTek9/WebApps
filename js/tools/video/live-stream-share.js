@@ -207,6 +207,8 @@ function syncKbps(from) {
   const v = Math.max(100, Math.min(50000, Number(q(from).value) || 3000));
   q('kbps').value = String(v);
   q('kbps-range').value = String(Math.min(v, Number(q('kbps-range').max)));
+  const rg = q('kbps-range');
+  rg.style.setProperty('--fill', `${((Number(rg.value) - Number(rg.min)) / (Number(rg.max) - Number(rg.min))) * 100}%`);
   q('kbps-out').textContent = fmtRate(v * 1000);
 }
 
