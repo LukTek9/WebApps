@@ -623,7 +623,7 @@ function template(codecs) {
     <div class="scrrec-controls">
       <button class="btn-primary" id="lstream-start" type="button"><i data-lucide="radio"></i> Démarrer la diffusion</button>
       <button class="btn-secondary" id="lstream-apply" type="button" hidden><i data-lucide="sliders-horizontal"></i> Appliquer les réglages</button>
-      <button class="btn-remove-file" id="lstream-stop" type="button" disabled><i data-lucide="square"></i> Arrêter</button>
+      <button class="btn-secondary" id="lstream-stop" type="button" disabled>■ Arrêter</button>
     </div>
 
     <div class="lstream-share" id="lstream-share" hidden>
@@ -654,7 +654,7 @@ function template(codecs) {
         <div class="lstream-link-row">
           <input type="text" id="lstream-join-code" class="lstream-code-input" maxlength="${CODE_LEN}" autocomplete="off" spellcheck="false" placeholder="ABC123" aria-label="Code de diffusion">
           <button class="btn-primary" id="lstream-watch" type="button"><i data-lucide="play"></i> Regarder</button>
-          <button class="btn-remove-file" id="lstream-leave" type="button" disabled><i data-lucide="x"></i> Quitter</button>
+          <button class="btn-secondary" id="lstream-leave" type="button" disabled><i data-lucide="x"></i> Quitter</button>
         </div>
       </div>
     </div>
