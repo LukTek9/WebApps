@@ -575,7 +575,7 @@ function renderReceivers() {
   box.innerHTML = rows.length
     ? rows.map((r, n) => {
       const pct = r.total ? (r.sent / r.total) * 100 : 100;
-      const detail = r.state === 'sending' ? ` · ${formatBytes(r.sent)} / ${formatBytes(r.total)} · ${formatRate(r.rate)}` : '';
+      const detail = r.state === 'sending' ? ` · ${Math.floor(pct)} % · ${formatBytes(r.sent)} / ${formatBytes(r.total)} · ${formatRate(r.rate)}` : '';
       return `<article class="data-tools__part ftx-file"><div><strong>Destinataire ${n + 1}</strong><span>${RECEIVER_LABEL[r.state] || ''}${detail}</span></div>${progress(r.state === 'done' ? 100 : pct)}</article>`;
     }).join('')
     : (s.sendState === 'sharing' ? '<p class="security-tools__hint">En attente d\'un destinataire…</p>' : '');

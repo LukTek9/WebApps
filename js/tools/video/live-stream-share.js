@@ -19,6 +19,9 @@ const ID_PREFIX = 'wat-live-';
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sans 0/O, 1/I/L
 const CODE_LEN = 6;
 const STATS_MS = 1000;
+/** « Illimité » : plafond d'encodage très haut (1 Gb/s) ; seule la connexion de l'envoyeur (contrôle de congestion WebRTC) limite le débit. */
+const UNLIMITED_KBPS = 1000000;
+const clampKbps = (v) => Math.max(100, Math.min(UNLIMITED_KBPS, Number(v) || 3000));
 const CONNECT_TIMEOUT_MS = 20000;
 const RES = { source: null, 2160: [3840, 2160], 1440: [2560, 1440], 1080: [1920, 1080], 720: [1280, 720], 480: [854, 480], 360: [640, 360] };
 const PRESETS = {
@@ -187,7 +190,7 @@ function readCfg() {
     source: s.source,
     res: q('res').value,
     fps: Number(q('fps').value),
-    kbps: Math.max(100, Math.min(50000, Number(q('kbps').value) || 3000)),
+    kbps: q('unlimited').checked ? UNLIMITED_KBPS : clampKbps(q('kbps').value),
     codec: q('codec').value || s.hwCodec || '',
     priority: q('priority').value,
     sys: q('sys').checked && s.source === 'screen',
@@ -204,18 +207,21 @@ function trackConstraints(cfg) {
 }
 
 function syncKbps(from) {
-  const v = Math.max(100, Math.min(50000, Number(q(from).value) || 3000));
+  const v = clampKbps(q(from).value);
+  const unlimited = q('unlimited').checked;
   q('kbps').value = String(v);
   q('kbps-range').value = String(Math.min(v, Number(q('kbps-range').max)));
   const rg = q('kbps-range');
-  rg.style.setProperty('--fill', `${((Number(rg.value) - Number(rg.min)) / (Number(rg.max) - Number(rg.min))) * 100}%`);
-  q('kbps-out').textContent = fmtRate(v * 1000);
+  rg.style.setProperty('--fill', unlimited ? '100%' : `${((Number(rg.value) - Number(rg.min)) / (Number(rg.max) - Number(rg.min))) * 100}%`);
+  q('kbps-out').textContent = unlimited ? 'Illimité (selon votre connexion)' : fmtRate(v * 1000);
 }
 
 function applyPreset(name) {
   const p = PRESETS[name]; if (!p) return;
   q('res').value = p.res; q('fps').value = p.fps; q('kbps').value = String(p.kbps);
+  q('unlimited').checked = false;
   syncKbps('kbps');
+  updateControls();
 }
 
 /** Paramètres d'encodage appliqués à une connexion (vidéo + audio). */
@@ -632,7 +638,9 @@ function updateControls() {
   q('host').hidden = !host;
   q('viewer').hidden = host;
   // Réglages modifiables en direct : préréglage, résolution, i/s, débits, priorité. Source, audio, codec : avant le démarrage.
-  ['preset', 'res', 'fps', 'kbps', 'kbps-range', 'abps'].forEach((id) => setOff(q(id), live));
+  ['preset', 'res', 'fps', 'abps', 'unlimited'].forEach((id) => setOff(q(id), live));
+  const capOff = live || (q('unlimited').checked ? 'Débit illimité : décochez « Illimité » pour fixer un plafond.' : '');
+  ['kbps', 'kbps-range'].forEach((id) => setOff(q(id), capOff));
   setOff(q('codec'), pre);
   setOff(q('priority'), live || (s.sup.priority ? '' : 'Non pris en charge par ce navigateur : utilisez Chrome ou Edge.'));
   setOff(q('mic'), pre || (s.sup.mic ? '' : 'Aucun microphone détecté sur ce PC.'));
@@ -707,7 +715,8 @@ function template(codecs) {
         <span>Débit vidéo max : <output id="lstream-kbps-out">6.00 Mb/s</output></span>
         <div class="lstream-rate">
           <input type="range" id="lstream-kbps-range" min="250" max="25000" step="250" value="6000" aria-label="Débit vidéo max">
-          <input type="number" id="lstream-kbps" min="100" max="50000" step="100" value="6000" aria-label="Débit vidéo max en kb/s"><span>kb/s</span>
+          <input type="number" id="lstream-kbps" min="100" max="${UNLIMITED_KBPS}" step="100" value="6000" aria-label="Débit vidéo max en kb/s"><span>kb/s</span>
+          <label class="scrrec-check" title="Aucun plafond fixé : le débit monte autant que votre connexion en envoi le permet."><input type="checkbox" id="lstream-unlimited"> Illimité</label>
         </div>
       </div>
       <label class="scrrec-field">Codec préféré
@@ -738,7 +747,7 @@ function template(codecs) {
         <label class="scrrec-check"><input type="checkbox" id="lstream-mic"> Microphone</label>
       </div>
       <p class="scrrec-hint" id="lstream-limits" hidden></p>
-      <p class="scrrec-hint">Le débit max est un plafond : il baisse automatiquement si votre connexion ou celle du spectateur ne suit pas. Chaque spectateur consomme ce débit en envoi.</p>
+      <p class="scrrec-hint">Le débit max est un plafond : il baisse automatiquement si votre connexion ou celle du spectateur ne suit pas. Chaque spectateur consomme ce débit en envoi. « Illimité » : aucun plafond, seule votre connexion en envoi limite le débit.</p>
     </div>
 
     <div class="scrrec-controls">
@@ -842,6 +851,7 @@ export function mount(container, ctx) {
   q('fps').addEventListener('change', toCustom, opt);
   q('kbps-range').addEventListener('input', () => { q('kbps').value = q('kbps-range').value; syncKbps('kbps'); toCustom(); }, opt);
   q('kbps').addEventListener('change', () => { syncKbps('kbps'); toCustom(); }, opt);
+  q('unlimited').addEventListener('change', () => { syncKbps('kbps'); toCustom(); updateControls(); }, opt);
 
   q('start').addEventListener('click', startBroadcast, opt);
   q('apply').addEventListener('click', applyLive, opt);
