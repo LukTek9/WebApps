@@ -546,6 +546,9 @@ function sourceLimits() {
     return { w, h, fps };
   }
   if (s.source === 'screen') {
+    // Plusieurs écrans : le plus grand (si l'accès aux écrans est déjà autorisé), sinon rien n'est grisé avant la capture.
+    if (s.screensMax) return s.screensMax;
+    if (screen.isExtended !== false) return { w: 0, h: 0, fps: 0 }; // plusieurs écrans ou inconnu (Firefox)
     const dpr = window.devicePixelRatio || 1;
     return { w: Math.round(screen.width * dpr), h: Math.round(screen.height * dpr), fps: 0 };
   }
@@ -557,12 +560,14 @@ function applyLimits() {
   const lim = sourceLimits();
   const tooBig = (res) => lim.h && RES[res] && RES[res][1] > lim.h + 8;
   const tooFast = (fps) => lim.fps && Number(fps) > lim.fps + 1;
-  const tipRes = lim.h ? `Au-delà de la source (${lim.w}×${lim.h})` : '';
+  const tipRes = lim.h ? `Au-delà de ${s.stream ? 'la capture en cours' : 'votre écran'} (${lim.w}×${lim.h}) : aucun pixel à ajouter.` : '';
   for (const o of q('res').options) { const off = tooBig(o.value); o.disabled = off; o.title = off ? tipRes : ''; }
-  for (const o of q('fps').options) { const off = tooFast(o.value); o.disabled = off; o.title = off ? `Au-delà de la source (${Math.round(lim.fps)} i/s)` : ''; }
+  for (const o of q('fps').options) { const off = tooFast(o.value); o.disabled = off; o.title = off ? `La capture en cours fournit au plus ${Math.round(lim.fps)} i/s.` : ''; }
   for (const o of q('preset').options) {
     const p = PRESETS[o.value];
-    o.disabled = !!p && (tooBig(p.res) || tooFast(p.fps));
+    const big = !!p && tooBig(p.res), fast = !!p && tooFast(p.fps);
+    o.disabled = big || fast;
+    o.title = big ? tipRes : fast ? `La capture en cours fournit au plus ${Math.round(lim.fps)} i/s.` : '';
   }
   if (q('res').selectedOptions[0]?.disabled) { q('res').value = 'source'; q('preset').value = 'custom'; }
   if (q('fps').selectedOptions[0]?.disabled) {
@@ -582,41 +587,68 @@ function applyLimits() {
   q('limits').hidden = !notes.length;
 }
 
+/** Active / grise un contrôle et explique pourquoi au survol (title sur le contrôle et son libellé). */
+function setOff(el, reason) {
+  if (!el) return;
+  el.disabled = !!reason;
+  el.title = reason || '';
+  const lbl = el.closest('label');
+  if (lbl) lbl.title = reason || '';
+}
+
+/** Raison commune quand l'état courant bloque un contrôle (null = pas bloqué). */
+function stateReason(kind) {
+  if (!s.ready) return s.unsupportedMsg;
+  switch (s.state) {
+    case 'starting': return 'Démarrage de la diffusion en cours…';
+    case 'connecting': return 'Connexion en cours…';
+    case 'live': return kind === 'pre' ? 'Réglable avant le démarrage seulement : arrêtez la diffusion pour le changer.' : '';
+    case 'watching': return kind === 'pre' ? 'Quittez le direct pour le changer.' : '';
+    default: return '';
+  }
+}
+
 function updateControls() {
   if (!s) return;
   const st = s.state;
   const idle = st === 'idle';
   const host = s.role === 'host';
   q('root').dataset.state = st;
+  const pre = stateReason('pre');   // réglages figés après le démarrage
+  const live = stateReason('live'); // réglages modifiables en direct
   s.root.querySelectorAll('[data-role]').forEach((b) => {
     const on = b.dataset.role === s.role;
-    b.disabled = !idle; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', String(on));
+    setOff(b, idle ? '' : (st === 'live' ? 'Arrêtez la diffusion pour changer de rôle.' : st === 'watching' ? 'Quittez le direct pour changer de rôle.' : pre));
+    b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', String(on));
   });
   s.root.querySelectorAll('[data-source]').forEach((b) => {
     const on = b.dataset.source === s.source;
-    b.disabled = !idle || !s.avail[b.dataset.source]; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', String(on));
+    const none = !s.avail[b.dataset.source] ? (b.dataset.source === 'cam' ? 'Aucune webcam détectée sur ce PC.' : 'Partage d\'écran non pris en charge par ce navigateur.') : '';
+    setOff(b, pre || none);
+    b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', String(on));
   });
   q('host').hidden = !host;
   q('viewer').hidden = host;
   // Réglages modifiables en direct : préréglage, résolution, i/s, débits, priorité. Source, audio, codec : avant le démarrage.
-  const lockLive = !(idle || st === 'live');
-  ['preset', 'res', 'fps', 'kbps', 'kbps-range', 'priority', 'abps'].forEach((id) => { q(id).disabled = lockLive || !s.ready; });
-  q('codec').disabled = !idle || !s.ready;
-  q('mic').disabled = !idle || !s.ready || !s.sup.mic;
-  q('priority').disabled = lockLive || !s.ready || !s.sup.priority;
-  q('sys').disabled = !idle || !s.ready || s.source !== 'screen' || !s.sup.sysAudio;
+  ['preset', 'res', 'fps', 'kbps', 'kbps-range', 'abps'].forEach((id) => setOff(q(id), live));
+  setOff(q('codec'), pre);
+  setOff(q('priority'), live || (s.sup.priority ? '' : 'Non pris en charge par ce navigateur : utilisez Chrome ou Edge.'));
+  setOff(q('mic'), pre || (s.sup.mic ? '' : 'Aucun microphone détecté sur ce PC.'));
+  setOff(q('sys'), pre
+    || (s.sup.sysAudio ? '' : 'Audio système non pris en charge par ce navigateur : utilisez Chrome ou Edge.')
+    || (s.source !== 'screen' ? 'Audio système disponible uniquement en partage d\'écran.' : ''));
   if (!s.sup.sysAudio) q('sys').checked = false;
   if (!s.sup.mic) q('mic').checked = false;
   q('apply').hidden = st !== 'live';
-  q('start').disabled = !idle || !s.ready;
-  q('stop').disabled = st !== 'live';
+  setOff(q('start'), !s.ready ? s.unsupportedMsg : st === 'live' ? 'Diffusion déjà en cours.' : st === 'starting' ? 'Démarrage en cours…' : '');
+  setOff(q('stop'), st === 'live' ? '' : 'Aucune diffusion en cours.');
   q('share').hidden = st !== 'live';
   q('host-stage').classList.toggle('has-preview', st === 'live');
   q('host-stats').hidden = st !== 'live';
-  q('join-code').disabled = !idle || !s.ready;
-  q('watch').disabled = !idle || !s.ready;
-  q('leave').disabled = !(st === 'connecting' || st === 'watching');
-  q('fullscreen').disabled = st !== 'watching';
+  setOff(q('join-code'), !idle ? (st === 'watching' ? 'Quittez le direct pour saisir un autre code.' : pre) : (!s.ready ? s.unsupportedMsg : ''));
+  setOff(q('watch'), !s.ready ? s.unsupportedMsg : st === 'watching' ? 'Vous regardez déjà un direct.' : st === 'connecting' ? 'Connexion en cours…' : '');
+  setOff(q('leave'), st === 'connecting' || st === 'watching' ? '' : 'Vous ne regardez aucun direct.');
+  setOff(q('fullscreen'), st === 'watching' ? '' : 'Disponible pendant le visionnage d\'un direct.');
   q('watch-stage').classList.toggle('has-preview', st === 'watching');
   q('watch-stats').hidden = st !== 'watching';
   if (st === 'live') renderViewers();
@@ -696,7 +728,7 @@ function template(codecs) {
           <option value="128" selected>128 kb/s</option>
           <option value="192">192 kb/s</option>
           <option value="256">256 kb/s</option>
-          <option value="510">510 kb/s (max Opus)</option>
+          <option value="510" title="Opus, le codec audio utilisé pour le direct, ne peut pas dépasser 510 kb/s.">510 kb/s (max Opus)</option>
         </select>
       </label>
       <div class="scrrec-checks">
@@ -777,12 +809,12 @@ export function mount(container, ctx) {
   container.innerHTML = template(videoCodecs());
   const joinCode = cleanCode(new URLSearchParams(location.search).get('live'));
   s = {
-    root: container, ctx, ready, avail,
+    root: container, ctx, ready, avail, unsupportedMsg,
     role: joinCode ? 'viewer' : 'host',
     source: avail.screen ? 'screen' : 'cam',
     state: 'idle', // idle | starting | live | connecting | watching
     cfg: null, peer: null, stream: null, tracks: [], ac: null, code: '', link: '',
-    viewers: new Map(), call: null, conn: null, hostKbps: 0, hwCodec: '',
+    viewers: new Map(), call: null, conn: null, hostKbps: 0, hwCodec: '', screensMax: null,
     sup: {
       sysAudio: /Chrome\/|Edg\//.test(navigator.userAgent) && !/Firefox\//.test(navigator.userAgent),
       priority: typeof MediaStreamTrack !== 'undefined' && 'contentHint' in MediaStreamTrack.prototype,
@@ -840,6 +872,21 @@ export function mount(container, ctx) {
     hw.forEach((c) => { const o = s.root.querySelector(`#lstream-codec option[value="${c}"]`); if (o) o.textContent = `${c} (carte graphique)`; });
     q('codec-auto').textContent = s.hwCodec ? `Automatique (${s.hwCodec}, carte graphique)` : 'Automatique';
   });
+
+  // Plusieurs écrans : taille du plus grand, uniquement si l'accès aux écrans est déjà autorisé (aucune demande affichée).
+  if (screen.isExtended && typeof window.getScreenDetails === 'function') {
+    navigator.permissions?.query({ name: 'window-management' }).then(async (perm) => {
+      if (perm.state !== 'granted' || s !== st) return;
+      const det = await window.getScreenDetails();
+      if (s !== st) return;
+      const best = det.screens.reduce((m, sc) => {
+        const k = sc.devicePixelRatio || 1;
+        const w = Math.round(sc.width * k), h = Math.round(sc.height * k);
+        return h > m.h ? { w, h, fps: 0 } : m;
+      }, { w: 0, h: 0, fps: 0 });
+      if (best.h) { s.screensMax = best; updateControls(); }
+    }).catch(() => {});
+  }
 
   // Périphériques présents (sans demander d'autorisation) : webcam / micro absents → grisés.
   md?.enumerateDevices?.().then((devs) => {
