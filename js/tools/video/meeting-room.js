@@ -512,6 +512,7 @@ function onJoin(info) {
 function onLeave(id) {
   const info = s.roster.get(id);
   if (!info || id === s.myId) return;
+  if (s.menu?.pid === id) closeMenu(false);
   s.roster.delete(id);
   closePc(id);
   for (const o of s.offers.values()) if (o.from === id) { const d = s.dl.get(o.fid); if (!d || d.state !== 'done') renderFileCard(o.fid); }
@@ -747,6 +748,116 @@ function playVideo(v) {
   });
 }
 
+/* ---------- Son par participant (réglage local, rien n'est envoyé aux autres) ---------- */
+const volOf = (id) => s.vol.get(id) || { muted: false, gain: 1 };
+
+function volBadge(id) {
+  const v = s.vol.get(id);
+  if (!v) return '';
+  if (v.muted) return '<span class="meet-vol-badge is-muted" role="img" aria-label="Son coupé pour vous" title="Son coupé pour vous"><i data-lucide="volume-x"></i></span>';
+  const pct = Math.round(v.gain * 100);
+  return `<span class="meet-vol-badge" role="img" aria-label="Volume ${pct} % pour vous" title="Volume pour vous"><i data-lucide="${v.gain > 1 ? 'volume-2' : 'volume-1'}"></i>${pct} %</span>`;
+}
+
+function dropGraph(key) {
+  const g = s.graphs.get(key);
+  if (!g) return;
+  try { g.src.disconnect(); g.gain.disconnect(); } catch { /* ignoré */ }
+  s.graphs.delete(key);
+}
+
+/**
+ * Applique coupure / volume au lecteur d'une vignette distante.
+ * Jusqu'à 100 % : volume du lecteur. Au-delà : GainNode WebAudio, lecteur rendu muet
+ * (il reste attaché au flux : Chrome n'envoie le son WebRTC à WebAudio que si un lecteur le lit).
+ */
+function applyAudio(key, id) {
+  const v = s.tiles.get(key)?.querySelector('video');
+  if (!v) return;
+  const { muted, gain } = volOf(id);
+  const track = v.srcObject?.getAudioTracks()[0];
+  const boost = !muted && gain > 1 && track;
+  let g = s.graphs.get(key);
+  if (g && (!boost || g.track !== track)) { dropGraph(key); g = null; }
+  if (boost) {
+    try {
+      if (!g) {
+        s.ac ??= new AudioContext();
+        const src = s.ac.createMediaStreamSource(new MediaStream([track]));
+        const node = s.ac.createGain();
+        src.connect(node).connect(s.ac.destination);
+        g = { src, gain: node, track };
+        s.graphs.set(key, g);
+      }
+      g.gain.gain.value = gain;
+      s.ac.resume?.().catch(() => {});
+      v.muted = true;
+      return;
+    } catch { dropGraph(key); }
+  }
+  v.muted = muted || gain === 0;
+  v.volume = Math.min(1, gain);
+}
+
+function setVol(pid, patch) {
+  const v = { ...volOf(pid), ...patch };
+  v.gain = Math.max(0, Math.min(2, Number(v.gain) || 0));
+  if (!v.muted && v.gain === 1) s.vol.delete(pid); else s.vol.set(pid, v);
+  applyAudio(`${pid}|av`, pid);
+  applyAudio(`${pid}|scr`, pid);
+  renderTiles();
+  renderPeople();
+  if (s.menu?.pid === pid) renderMenu();
+}
+
+function openMenu(pid, el, x, y) {
+  const m = s.roster.get(pid);
+  if (!inRoom() || !m || pid === s.myId) return;
+  const menu = q('[data-menu]');
+  s.menu = { pid, at: performance.now(), from: el.closest('[data-people]') ? 'person' : 'tile', key: el.dataset.key || '' };
+  q('[data-menu-name]').textContent = m.name;
+  menu.setAttribute('aria-label', `Son de ${m.name}, pour vous seulement`);
+  renderMenu();
+  menu.hidden = false;
+  const root = q('[data-meet-root]').getBoundingClientRect();
+  const left = Math.max(4, Math.min(x - root.left, root.width - menu.offsetWidth - 4));
+  const top = Math.max(4, Math.min(y - root.top, root.height - menu.offsetHeight - 4));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  q('[data-action="peer-mute"]').focus();
+}
+
+function renderMenu() {
+  const { muted, gain } = volOf(s.menu.pid);
+  const b = q('[data-action="peer-mute"]');
+  const sig = String(muted);
+  if (b.dataset.sig !== sig) {
+    b.dataset.sig = sig;
+    b.innerHTML = muted ? '<i data-lucide="volume-2"></i> Rétablir le son' : '<i data-lucide="volume-x"></i> Couper le son';
+    icons();
+  }
+  b.setAttribute('aria-pressed', String(muted));
+  const pct = Math.round(gain * 100);
+  const r = q('[data-peer-vol]');
+  if (Number(r.value) !== pct) r.value = String(pct);
+  r.style.setProperty('--fill', `${pct / 2}%`);
+  r.setAttribute('aria-valuetext', `${pct} %`);
+  q('[data-peer-vol-out]').textContent = `${pct} %`;
+  q('[data-action="peer-vol-reset"]').disabled = !muted && gain === 1;
+}
+
+/** Ferme le menu ; `refocus` : le focus revient sur la vignette ou la ligne qui l'a ouvert. */
+function closeMenu(refocus) {
+  if (!s?.menu) return;
+  const { pid, from, key } = s.menu;
+  s.menu = null;
+  const menu = q('[data-menu]');
+  if (menu) menu.hidden = true;
+  if (!refocus) return;
+  const el = from === 'tile' ? s.tiles.get(key) : q(`[data-people] [data-pid="${CSS.escape(pid)}"]`);
+  if (el?.isConnected) el.focus();
+}
+
 function renderTiles() {
   const grid = q('[data-grid]');
   if (!grid || !s) return;
@@ -764,6 +875,7 @@ function renderTiles() {
   }
   for (const [key, t] of s.tiles) {
     if (want.has(key)) continue;
+    dropGraph(key);
     const v = t.querySelector('video');
     try { v.pause(); } catch { /* ignoré */ }
     v.srcObject = null;
@@ -782,6 +894,9 @@ function upsertTile(grid, key, m, screen, stream, self) {
     t.className = `meet-tile${screen ? ' meet-tile--screen' : ''}`;
     t.innerHTML = `<video autoplay playsinline></video><div class="meet-tile__avatar"><span></span></div><figcaption class="meet-tile__label"></figcaption><button class="meet-tile__full" type="button" data-action="tile-full" title="Plein écran" aria-label="Plein écran"><i data-lucide="maximize"></i></button>`;
     t.querySelector('video').muted = self;
+    t.dataset.pid = m.id;
+    t.dataset.key = key;
+    if (!self) { t.tabIndex = 0; t.setAttribute('aria-haspopup', 'dialog'); }
     s.tiles.set(key, t);
     grid.append(t);
     created = true;
@@ -789,18 +904,21 @@ function upsertTile(grid, key, m, screen, stream, self) {
   const v = t.querySelector('video');
   const live = stream && stream.getTracks().some((x) => x.readyState === 'live');
   if (v.srcObject !== (live ? stream : null)) { v.srcObject = live ? stream : null; if (live) playVideo(v); }
+  if (!self) applyAudio(key, m.id);
   const hasVideo = !!live && (screen || m.cam) && stream.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
   t.classList.toggle('has-video', hasVideo);
   t.classList.toggle('is-mirror', self && !screen);
   t.querySelector('.meet-tile__avatar span').textContent = screen ? 'Écran en cours de connexion…' : initials(m.name);
   t.querySelector('.meet-tile__avatar').classList.toggle('is-text', screen);
-  const sig = `${m.name}|${self}|${m.host}|${m.mic}|${screen}`;
+  const badge = self ? '' : volBadge(m.id);
+  const sig = `${m.name}|${self}|${m.host}|${m.mic}|${screen}|${badge}`;
   if (t.dataset.sig !== sig) {
     t.dataset.sig = sig;
     const who = `${escapeHtml(m.name)}${self ? ' (vous)' : ''}`;
     t.querySelector('.meet-tile__label').innerHTML = screen
-      ? `<i data-lucide="monitor-up"></i><span>Écran de ${who}</span>`
-      : `${m.mic ? '' : '<i data-lucide="mic-off" aria-label="Micro coupé"></i>'}<span>${who}${m.host ? ' · hôte' : ''}</span>`;
+      ? `<i data-lucide="monitor-up"></i><span>Écran de ${who}</span>${badge}`
+      : `${m.mic ? '' : '<i data-lucide="mic-off" aria-label="Micro coupé"></i>'}<span>${who}${m.host ? ' · hôte' : ''}</span>${badge}`;
+    if (!self) t.setAttribute('aria-label', `${screen ? `Écran de ${m.name}` : m.name} : clic droit ou Maj+F10 pour couper son son ou régler son volume, pour vous seulement`);
     created = true;
   }
   return created;
@@ -811,13 +929,14 @@ function renderPeople() {
   if (!list) return;
   const rows = [...s.roster.values()].sort((a, b) => (b.host - a.host) || a.name.localeCompare(b.name, 'fr'));
   list.innerHTML = rows.map((m) => `
-    <li class="meet-person">
+    <li class="meet-person" data-pid="${escapeHtml(m.id)}"${m.id === s.myId ? '' : ` tabindex="0" aria-haspopup="dialog" title="Clic droit : son pour vous" aria-label="${escapeHtml(m.name)}${m.host ? ', hôte' : ''} : clic droit ou Maj+F10 pour régler son son, pour vous seulement"`}>
       <span class="meet-person__avatar" aria-hidden="true">${escapeHtml(initials(m.name))}</span>
       <span class="meet-person__name">${escapeHtml(m.name)}${m.id === s.myId ? ' <small>(vous)</small>' : ''}${m.host ? ' <small>· hôte</small>' : ''}</span>
       <span class="meet-person__icons">
         <i data-lucide="${m.mic ? 'mic' : 'mic-off'}" aria-label="${m.mic ? 'Micro activé' : 'Micro coupé'}"></i>
         <i data-lucide="${m.cam ? 'video' : 'video-off'}" aria-label="${m.cam ? 'Webcam activée' : 'Webcam coupée'}"></i>
         ${m.screen ? '<i data-lucide="monitor-up" aria-label="Partage d\'écran"></i>' : ''}
+        ${m.id === s.myId ? '' : volBadge(m.id)}
       </span>
     </li>`).join('');
   q('[data-people-count]').textContent = String(rows.length);
@@ -1256,6 +1375,8 @@ function teardown(keepChat = false) {
   KINDS.forEach((k) => { const t = s.local[k]; if (t) { try { t.stop(); } catch { /* ignoré */ } } s.local[k] = null; });
   s.avStream.getTracks().forEach((t) => s.avStream.removeTrack(t));
   s.scrStream.getTracks().forEach((t) => s.scrStream.removeTrack(t));
+  closeMenu(false);
+  for (const key of [...s.graphs.keys()]) dropGraph(key);
   for (const t of s.tiles.values()) { const v = t.querySelector('video'); try { v.pause(); } catch { /* ignoré */ } v.srcObject = null; t.remove(); }
   s.tiles.clear();
   const guests = [...s.guests.values()];
@@ -1283,7 +1404,7 @@ function teardown(keepChat = false) {
 function clearChat() {
   closePreviewMedia();
   for (const d of s.dl.values()) if (d.url) URL.revokeObjectURL(d.url);
-  s.dl.clear(); s.offers.clear(); s.names.clear(); s.roster.clear(); s.myFiles.clear();
+  s.dl.clear(); s.offers.clear(); s.names.clear(); s.roster.clear(); s.myFiles.clear(); s.vol.clear();
   s.code = ''; s.link = ''; s.cfg = null;
   q('[data-log]')?.replaceChildren();
   q('[data-people]')?.replaceChildren();
@@ -1481,6 +1602,7 @@ const CONTENT = `
           <button class="btn-secondary meet-leave" type="button" data-action="leave"></button>
           <button class="btn-primary" type="button" data-action="new" hidden><i data-lucide="rotate-ccw"></i> Nouvelle réunion</button>
         </div>
+        <p class="scrrec-hint">Clic droit sur un participant (vignette ou liste), ou Maj+F10 au clavier : couper son son ou régler son volume de 0 à 200 %, pour vous seulement.</p>
       </div>
       <aside class="meet-side" data-chat-zone>
         <details class="meet-people-box" open>
@@ -1505,6 +1627,15 @@ const CONTENT = `
       </aside>
     </div>
   </section>
+
+  <div class="meet-menu" data-menu role="dialog" tabindex="-1" hidden>
+    <p class="meet-menu__head"><strong data-menu-name></strong><small>Réglage pour vous seulement</small></p>
+    <button class="meet-menu__item" type="button" data-action="peer-mute" aria-pressed="false"></button>
+    <label class="meet-menu__vol"><span>Volume pour vous <output data-peer-vol-out>100 %</output></span>
+      <input type="range" data-peer-vol min="0" max="200" step="5" value="100" aria-label="Volume de ce participant pour vous">
+    </label>
+    <button class="meet-menu__item" type="button" data-action="peer-vol-reset"><i data-lucide="rotate-ccw"></i> Volume à 100 %</button>
+  </div>
 
   <dialog class="file-preview" data-preview-dialog aria-labelledby="meet-preview-name">
     <header class="file-preview__head">
@@ -1541,7 +1672,7 @@ export function mount(container, ctx) {
     pcs: new Map(), tiles: new Map(),
     offers: new Map(), dl: new Map(), myFiles: new Map(), serving: new Set(),
     dev: { mic: !!md?.getUserMedia, cam: !!md?.getUserMedia, screen: !!md?.getDisplayMedia },
-    sug: null, ac: null, notes: new Set(), unread: 0, mentionBy: '', baseTitle: '', titleTimer: 0,
+    sug: null, ac: null, vol: new Map(), graphs: new Map(), menu: null, notes: new Set(), unread: 0, mentionBy: '', baseTitle: '', titleTimer: 0,
     previewUrl: '', previewToken: 0, endArmed: false, endTimer: 0, audioLocked: false,
   };
 
@@ -1578,15 +1709,56 @@ export function mount(container, ctx) {
       case 'send': sendChat(); break;
       case 'attach': q('[data-file]').click(); break;
       case 'notif': askNotifications(); break;
+      case 'peer-mute': if (s.menu) setVol(s.menu.pid, { muted: !volOf(s.menu.pid).muted }); break;
+      case 'peer-vol-reset': if (s.menu) { setVol(s.menu.pid, { muted: false, gain: 1 }); q('[data-action="peer-mute"]').focus(); } break;
       case 'close-preview': dlg.close(); break;
       case 'tile-full': e.target.closest('.meet-tile')?.requestFullscreen?.().catch(() => {}); break;
       default: break;
     }
   });
   ui.on('mousedown', (e) => { if (e.target.closest('[data-sug]')) e.preventDefault(); });
+
+  // Menu « son pour vous » : clic droit, touche Menu ou Maj+F10 sur une vignette / ligne de participant.
+  const menuEl = q('[data-menu]');
+  const menuAt = (el, e) => {
+    const pid = el.dataset.pid;
+    if (!inRoom() || pid === s.myId || !s.roster.has(pid)) return false;
+    if (s.menu?.pid === pid && performance.now() - s.menu.at < 300) return true; // touche Menu : keydown puis contextmenu
+    const r = el.getBoundingClientRect();
+    const kb = !e || (!e.clientX && !e.clientY);
+    openMenu(pid, el, kb ? r.left + Math.min(r.width / 2, 120) : e.clientX, kb ? r.top + Math.min(r.height / 2, 80) : e.clientY);
+    return true;
+  };
+  ui.on('contextmenu', (e) => {
+    if (menuEl.contains(e.target)) { e.preventDefault(); return; }
+    const el = e.target.closest('[data-pid]');
+    if (el && menuAt(el, e)) e.preventDefault();
+  });
+  ui.on('keydown', (e) => {
+    if (s.menu && menuEl.contains(e.target)) {
+      if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.target.matches('[data-peer-vol]')) {
+        e.preventDefault();
+        const items = [...menuEl.querySelectorAll('button:not(:disabled), input')];
+        const i = items.indexOf(e.target);
+        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+      }
+      return;
+    }
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      const el = e.target.closest?.('[data-pid]');
+      if (el && menuAt(el, null)) e.preventDefault();
+    }
+  });
+  ui.on('focusout', (e) => {
+    if (s.menu && menuEl.contains(e.target) && !menuEl.contains(e.relatedTarget)) closeMenu(false);
+  });
+  document.addEventListener('pointerdown', (e) => { if (s?.menu && !menuEl.contains(e.target)) closeMenu(false); }, { signal: ui.signal });
+  window.addEventListener('resize', () => closeMenu(false), { signal: ui.signal });
   ui.on('input', (e) => {
     if (e.target.matches('[data-join]')) e.target.value = cleanCode(e.target.value);
     else if (e.target.matches('[data-msg]')) updateSuggest();
+    else if (e.target.matches('[data-peer-vol]') && s.menu) setVol(s.menu.pid, { gain: Number(e.target.value) / 100 });
   });
   ui.on('change', (e) => {
     if (e.target.matches('[data-max]')) e.target.value = String(clampInt(e.target.value, LIMIT_MIN, LIMIT_MAX, 4));
