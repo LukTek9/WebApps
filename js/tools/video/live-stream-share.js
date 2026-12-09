@@ -90,6 +90,20 @@ function videoCodecs() {
   } catch { return []; }
 }
 
+/** Codecs encodés par la carte graphique (mediaCapabilities.powerEfficient), H264 d'abord (décodé partout). */
+async function hardwareCodecs() {
+  const mc = navigator.mediaCapabilities;
+  if (!mc?.encodingInfo) return [];
+  const out = [];
+  for (const c of ['H264', 'VP9', 'AV1']) {
+    try {
+      const r = await mc.encodingInfo({ type: 'webrtc', video: { contentType: `video/${c}`, width: 1920, height: 1080, bitrate: 6e6, framerate: 60 } });
+      if (r.supported && r.powerEfficient) out.push(c);
+    } catch { /* codec inconnu */ }
+  }
+  return out;
+}
+
 /** Place le codec choisi (et ses RTX) en tête de la section vidéo du SDP. */
 function preferCodec(sdp, codec) {
   if (!codec) return sdp;
@@ -166,7 +180,7 @@ function readCfg() {
     res: q('res').value,
     fps: Number(q('fps').value),
     kbps: Math.max(100, Math.min(50000, Number(q('kbps').value) || 3000)),
-    codec: q('codec').value,
+    codec: q('codec').value || s.hwCodec || '',
     priority: q('priority').value,
     sys: q('sys').checked && s.source === 'screen',
     mic: q('mic').checked,
@@ -602,14 +616,14 @@ function template(codecs) {
       </div>
       <label class="scrrec-field">Codec préféré
         <select id="lstream-codec">
-          <option value="">Automatique</option>
+          <option value="" id="lstream-codec-auto">Automatique</option>
           ${codecs.map((c) => `<option value="${c}">${c}</option>`).join('')}
         </select>
       </label>
       <label class="scrrec-field">Priorité si le réseau sature
         <select id="lstream-priority">
+          <option value="motion" selected>Fluidité (jeux, vidéo)</option>
           <option value="balanced">Équilibrée</option>
-          <option value="motion">Fluidité (jeux, vidéo)</option>
           <option value="detail">Netteté (texte, code)</option>
         </select>
       </label>
@@ -705,7 +719,7 @@ export function mount(container, ctx) {
     source: avail.screen ? 'screen' : 'cam',
     state: 'idle', // idle | starting | live | connecting | watching
     cfg: null, peer: null, stream: null, tracks: [], ac: null, code: '', link: '',
-    viewers: new Map(), call: null, conn: null, hostKbps: 0,
+    viewers: new Map(), call: null, conn: null, hostKbps: 0, hwCodec: '',
     statsTimer: 0, lastBytes: null, lastT: 0,
     listeners: new AbortController(),
   };
@@ -748,6 +762,16 @@ export function mount(container, ctx) {
   updateControls();
   setStatus(readyMsg(), ready ? undefined : 'error');
   icons();
+
+  // Automatique = encodeur matériel s'il existe (moins de charge processeur, images/s plus stables).
+  const st = s;
+  hardwareCodecs().then((hw) => {
+    if (s !== st) return;
+    const avail = videoCodecs();
+    s.hwCodec = hw.find((c) => avail.includes(c)) || '';
+    hw.forEach((c) => { const o = s.root.querySelector(`#lstream-codec option[value="${c}"]`); if (o) o.textContent = `${c} (carte graphique)`; });
+    q('codec-auto').textContent = s.hwCodec ? `Automatique (${s.hwCodec}, carte graphique)` : 'Automatique';
+  });
 
   function readyMsg() {
     if (!ready) return unsupportedMsg;
