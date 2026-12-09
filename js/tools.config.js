@@ -419,6 +419,14 @@ export const tools = [
     module: () => import('./tools/video/screen-webcam-recorder.js'),
   },
   {
+    id: 'live-stream-share',
+    name: "Diffusion en direct par code",
+    category: 'video',
+    icon: 'cast',
+    description: "Diffusez votre écran ou webcam en direct à un ami grâce à un code : résolution, images/s, débit et codec au choix, pair à pair (WebRTC).",
+    module: () => import('./tools/video/live-stream-share.js'),
+  },
+  {
     id: 'subtitle-burner',
     name: "Sous-titres & Incrustation SRT",
     category: 'video',
