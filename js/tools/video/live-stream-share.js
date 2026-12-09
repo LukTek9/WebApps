@@ -142,12 +142,16 @@ function peerErrorMessage(e, role) {
   }
 }
 
-function mediaErrorMessage(e, what) {
+function mediaErrorMessage(e, what, withAudio = false) {
   switch (e?.name) {
     case 'NotAllowedError': case 'PermissionDeniedError':
       return what === 'screen' ? 'Partage d\'écran refusé ou annulé.' : `Accès ${what === 'cam' ? 'à la webcam' : 'au micro'} refusé. Autorisez-le pour ce site puis réessayez.`;
     case 'NotFoundError': return what === 'cam' ? 'Aucune webcam détectée.' : what === 'mic' ? 'Aucun micro détecté.' : 'Aucune source de capture disponible.';
-    case 'NotReadableError': return 'Périphérique occupé par une autre application.';
+    case 'NotReadableError': case 'TrackStartError':
+      if (what === 'screen' && withAudio && /audio/i.test(e?.message || '')) {
+        return 'Son système impossible à capturer : la sortie audio de Windows est peut-être utilisée en mode exclusif ou par un pilote incompatible. Changez de sortie audio (ou désactivez le mode exclusif), ou décochez « Audio système », puis réessayez.';
+      }
+      return `Périphérique occupé par une autre application${e?.message ? ' (' + e.message + ')' : ''}.`;
     case 'OverconstrainedError': return 'Résolution ou images/s non prises en charge : choisissez « Source ».';
     default: return `Capture impossible${e?.message ? ' : ' + e.message : '.'}`;
   }
@@ -229,7 +233,13 @@ async function captureMedia(cfg) {
   const md = navigator.mediaDevices;
   let video;
   if (cfg.source === 'screen') {
-    try { video = await md.getDisplayMedia({ video: trackConstraints(cfg), audio: cfg.sys }); } catch (e) { throw new Error(mediaErrorMessage(e, 'screen')); }
+    // Comme l'enregistreur : contraintes indicatives à l'ouverture, plafond appliqué ensuite (Chrome / Edge refusent parfois la capture sinon).
+    const opts = { video: { frameRate: { ideal: cfg.fps } }, audio: cfg.sys };
+    const r = RES[cfg.res];
+    if (r) { opts.video.width = { ideal: r[0] }; opts.video.height = { ideal: r[1] }; }
+    if (cfg.sys) opts.systemAudio = 'include'; // Chrome / Edge : pré-coche le partage du son (ignoré ailleurs)
+    try { video = await md.getDisplayMedia(opts); } catch (e) { throw new Error(mediaErrorMessage(e, 'screen', cfg.sys)); }
+    try { await video.getVideoTracks()[0]?.applyConstraints(trackConstraints(cfg)); } catch { /* plafond indicatif */ }
   } else {
     try { video = await md.getUserMedia({ video: trackConstraints(cfg), audio: false }); } catch (e) { throw new Error(mediaErrorMessage(e, 'cam')); }
   }
