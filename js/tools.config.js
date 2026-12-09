@@ -435,6 +435,14 @@ export const tools = [
     module: () => import('./tools/video/live-stream-share.js'),
   },
   {
+    id: 'meeting-room',
+    name: "Réunion par code",
+    category: 'video',
+    icon: 'users',
+    description: "Réunion vidéo avec un code : webcam, micro et partage d'écran pour tous, chat avec mentions @ et envoi de fichiers, limite de participants, pair à pair (WebRTC).",
+    module: () => import('./tools/video/meeting-room.js'),
+  },
+  {
     id: 'subtitle-burner',
     name: "Sous-titres & Incrustation SRT",
     category: 'video',
