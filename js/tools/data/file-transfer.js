@@ -5,8 +5,11 @@
  * Flux :
  *  - Envoyer : fichiers déposés → « Créer le code » : code de 6 caractères (identifiant PeerJS `wat-file-<CODE>`) + lien.
  *    Chaque destinataire qui se connecte reçoit la liste ; l'envoi démarre quand il accepte.
+ *    Dossiers : déposés ou choisis (« Choisir un dossier ») ; chaque fichier garde son chemin relatif (« dossier/sous/fichier »).
  *  - Recevoir : saisie du code (ou lien `?transfer=CODE#file-transfer`) → liste → « Recevoir » → fichiers à enregistrer.
- *  - Protocole (DataConnection `raw`) : messages texte JSON (list, accept, file, end, done) + morceaux binaires (ArrayBuffer).
+ *    Dossier reçu : écrit dans un dossier choisi (showDirectoryPicker, Chrome / Edge) avec son arborescence, sinon archive ZIP.
+ *  - Aperçu (envoi et réception) : image, vidéo, audio, PDF, texte, dans une fenêtre modale (.file-preview).
+ *  - Protocole (DataConnection `raw`) : messages texte JSON (list par lots, accept, file, end, done) + morceaux binaires (ArrayBuffer).
  *    Contrôle de flux sur `bufferedAmount` du canal (évite de saturer la mémoire de l'expéditeur).
  *  - Signalisation : serveur public PeerJS (mise en relation uniquement) ; les fichiers circulent directement entre navigateurs.
  *  - Nettoyage (arrêt / unmount) : Peer détruit, connexions fermées, URL d'objets révoquées, écouteurs retirés.
@@ -23,6 +26,17 @@ const CHUNK = 64 * 1024;            // taille d'un morceau (plafonnée par maxMe
 const BUFFER_HIGH = 8 * 1024 * 1024; // pause de lecture au-delà
 const BUFFER_LOW = 1024 * 1024;      // reprise sous ce seuil
 const UI_MS = 250;
+const LIST_BATCH = 400;             // fichiers par message « list » (reste sous maxMessageSize)
+const TEXT_PREVIEW_MAX = 256 * 1024;
+const JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+/** Extension → type MIME imposé à l'aperçu (jamais le type annoncé par l'expéditeur pour un <iframe>). */
+const PREVIEW_MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', opus: 'audio/ogg',
+  pdf: 'application/pdf',
+};
+const TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'ts', 'jsx', 'tsx', 'py', 'java', 'c', 'cpp', 'h', 'cs', 'go', 'rs', 'php', 'rb', 'sh', 'ps1', 'bat', 'yml', 'yaml', 'toml', 'ini', 'cfg', 'log', 'sql', 'srt', 'vtt', 'gd', 'tscn', 'svelte', 'vue']);
 
 /* ---------- État du module (null quand démonté) ---------- */
 let ui = null;
@@ -50,6 +64,28 @@ function newCode() {
 }
 const cleanCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
 const safeName = (n) => String(n || 'fichier').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').slice(0, 200) || 'fichier';
+
+/** Chemin relatif d'un fichier choisi (dossier déposé, <input webkitdirectory>) ou son nom seul. */
+const pathOf = (f) => String(f.relativePath || f.webkitRelativePath || f.name).replace(/^\/+/, '');
+
+/** « a/b/c.txt » → { name: 'c.txt', dir: 'a/b' } ; segments vides, « . » et « .. » retirés, caractères interdits remplacés. */
+function splitPath(p) {
+  const segs = String(p || '').split(/[\\/]+/).filter((x) => x && x !== '.' && x !== '..').map(safeName);
+  const name = segs.pop() || 'fichier';
+  return { name, dir: segs.join('/') };
+}
+
+let jszipLoad = null;
+function loadJSZip() {
+  if (window.JSZip) return Promise.resolve(window.JSZip);
+  jszipLoad ??= new Promise((resolve, reject) => {
+    const sc = Object.assign(document.createElement('script'), { src: JSZIP_URL, async: true });
+    sc.onload = () => (window.JSZip ? resolve(window.JSZip) : reject(new Error('JSZip introuvable')));
+    sc.onerror = () => { jszipLoad = null; sc.remove(); reject(new Error('chargement de JSZip impossible (connexion internet ?)')); };
+    document.head.append(sc);
+  });
+  return jszipLoad;
+}
 
 /** Charge PeerJS (UMD → window.Peer) une seule fois. */
 let peerLoad = null;
@@ -106,8 +142,9 @@ function drain(dc) {
    ========================================================================== */
 function addFiles(list) {
   if (!s || s.sendState !== 'idle') return;
-  const known = new Set(s.files.map((f) => `${f.name}|${f.size}|${f.lastModified}`));
-  for (const f of list) if (!known.has(`${f.name}|${f.size}|${f.lastModified}`)) s.files.push(f);
+  const key = (f) => `${pathOf(f)}|${f.size}|${f.lastModified}`;
+  const known = new Set(s.files.map(key));
+  for (const f of list) if (!known.has(key(f))) { known.add(key(f)); s.files.push(f); }
   renderSendFiles();
   updateControls();
   ui.setStatus(`${s.files.length} fichier(s) prêt(s) · ${formatBytes(totalSize(s.files))}. Créez le code pour partager.`);
@@ -163,7 +200,10 @@ function onReceiverConnect(conn) {
   };
   conn.on('open', () => {
     if (!s || s.sendState !== 'sharing') { conn.close(); return; }
-    sendJson(conn, { t: 'list', files: s.files.map((f) => ({ name: f.name, size: f.size, type: f.type })) });
+    const meta = s.files.map((f) => ({ name: pathOf(f), size: f.size, type: f.type }));
+    for (let i = 0; i < meta.length; i += LIST_BATCH) {
+      sendJson(conn, { t: 'list', files: meta.slice(i, i + LIST_BATCH), more: i + LIST_BATCH < meta.length });
+    }
     renderReceivers();
   });
   conn.on('data', (d) => {
@@ -258,9 +298,11 @@ function onIncoming(d) {
     const m = parseJson(d);
     if (!m) return;
     if (m.t === 'list' && s.recvState === 'connecting') {
-      s.incoming = (Array.isArray(m.files) ? m.files : []).map((f) => ({
-        name: safeName(f.name), size: Math.max(0, Number(f.size) || 0), type: String(f.type || ''), parts: [], got: 0, url: '',
-      }));
+      for (const f of (Array.isArray(m.files) ? m.files : [])) {
+        s.pending.push({ ...splitPath(f?.name), size: Math.max(0, Number(f?.size) || 0), type: String(f?.type || ''), parts: [], got: 0, url: '', blob: null });
+      }
+      if (m.more) return;
+      s.incoming = s.pending; s.pending = [];
       s.recvTotal = totalSize(s.incoming);
       s.recvState = 'offered';
       renderIncoming(); updateControls();
@@ -272,6 +314,7 @@ function onIncoming(d) {
       if (f && !f.url) {
         const blob = new Blob(f.parts, { type: f.type || 'application/octet-stream' });
         f.parts = [];
+        f.blob = blob;
         f.url = URL.createObjectURL(blob);
         f.ok = blob.size === f.size;
       }
@@ -320,14 +363,130 @@ function saveFile(i) {
   document.body.append(a); a.click(); a.remove();
 }
 
+/** Tout enregistrer : dossier choisi si des chemins existent (Chrome / Edge), sinon ZIP ; fichiers à plat : téléchargements successifs. */
 async function saveAll() {
   if (!s) return;
   const st = s;
-  for (let i = 0; i < st.incoming.length; i++) {
-    if (s !== st) return;
-    saveFile(i);
-    await new Promise((r) => setTimeout(r, 400)); // laisse le navigateur traiter chaque téléchargement
+  const ready = st.incoming.filter((f) => f.blob);
+  try {
+    if (ready.some((f) => f.dir)) {
+      if (typeof window.showDirectoryPicker === 'function') await saveToFolder(ready);
+      else await saveZip(ready);
+      return;
+    }
+    for (let i = 0; i < st.incoming.length; i++) {
+      if (s !== st) return;
+      saveFile(i);
+      await new Promise((r) => setTimeout(r, 400)); // laisse le navigateur traiter chaque téléchargement
+    }
+  } catch (e) {
+    if (s === st) ui.setStatus(`Enregistrement impossible : ${e?.message || e}.`, 'error');
   }
+}
+
+async function saveToFolder(files) {
+  const st = s;
+  let root;
+  try { root = await window.showDirectoryPicker({ id: 'wat-file-transfer', mode: 'readwrite' }); }
+  catch (e) { if (e?.name === 'AbortError') { ui.setStatus('Enregistrement annulé.'); return; } throw e; }
+  if (s !== st) return;
+  ui.setStatus('Enregistrement dans le dossier choisi…');
+  const dirs = new Map([['', root]]);
+  const getDir = async (path) => {
+    if (dirs.has(path)) return dirs.get(path);
+    const cut = path.lastIndexOf('/');
+    const parent = await getDir(cut < 0 ? '' : path.slice(0, cut));
+    const handle = await parent.getDirectoryHandle(path.slice(cut + 1), { create: true });
+    dirs.set(path, handle);
+    return handle;
+  };
+  let n = 0;
+  for (const f of files) {
+    if (s !== st) return;
+    const fh = await (await getDir(f.dir)).getFileHandle(f.name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(f.blob);
+    await w.close();
+    n += 1;
+  }
+  if (s === st) ui.setStatus(`${n} fichier(s) enregistré(s) dans « ${root.name} », arborescence conservée.`, 'success');
+}
+
+async function saveZip(files) {
+  const st = s;
+  ui.setStatus('Création de l\'archive ZIP…');
+  const JSZip = await loadJSZip();
+  if (s !== st) return;
+  const zip = new JSZip();
+  files.forEach((f) => zip.file(f.dir ? `${f.dir}/${f.name}` : f.name, f.blob, { binary: true }));
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  if (s !== st) return;
+  const tops = new Set(files.map((f) => f.dir.split('/')[0]));
+  const top = tops.size === 1 ? [...tops][0] : '';
+  ui.download(blob, `${top || 'transfert'}.zip`, 'application/zip');
+}
+
+/* ==========================================================================
+   Aperçu (fenêtre modale .file-preview)
+   ========================================================================== */
+/** [genre, MIME imposé] : image / video / audio / pdf / text, ou [''] si aucun aperçu. */
+function previewKind(name, type) {
+  const ext = (String(name).match(/\.([^./]+)$/)?.[1] || '').toLowerCase();
+  const mime = PREVIEW_MIME[ext];
+  if (mime) return [mime === 'application/pdf' ? 'pdf' : mime.split('/')[0], mime];
+  if (TEXT_EXT.has(ext)) return ['text', ''];
+  const t = String(type || '').toLowerCase();
+  if (/^(image|video|audio)\//.test(t)) return [t.split('/')[0], t];
+  if (t === 'application/pdf') return ['pdf', t];
+  if (t.startsWith('text/') || /json|xml|javascript/.test(t)) return ['text', ''];
+  return [''];
+}
+
+function closePreviewMedia() {
+  if (!s) return;
+  s.previewToken += 1;
+  const body = q('[data-preview-body]');
+  body?.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); } catch { /* ignoré */ } });
+  body?.replaceChildren();
+  if (s.previewUrl) { URL.revokeObjectURL(s.previewUrl); s.previewUrl = ''; }
+}
+
+async function openPreview(blob, name, meta) {
+  const dlg = q('[data-preview-dialog]');
+  if (!dlg || !blob) return;
+  closePreviewMedia();
+  const token = s.previewToken;
+  q('[data-preview-name]').textContent = name;
+  q('[data-preview-meta]').textContent = meta;
+  const body = q('[data-preview-body]');
+  const note = (text) => {
+    const p = document.createElement('p'); p.className = 'file-preview__empty'; p.textContent = text;
+    body.replaceChildren(p);
+  };
+  if (!dlg.open) dlg.showModal();
+  const [kind, mime] = previewKind(name, blob.type);
+  if (!blob.size) { note('Fichier vide.'); return; }
+  if (!kind) { note('Aperçu indisponible pour ce format. Enregistrez le fichier pour l\'ouvrir.'); return; }
+  if (kind === 'text') {
+    const text = await blob.slice(0, TEXT_PREVIEW_MAX).text();
+    if (!s || s.previewToken !== token) return;
+    const pre = document.createElement('pre');
+    pre.textContent = text + (blob.size > TEXT_PREVIEW_MAX ? `\n\n… (aperçu limité aux ${formatBytes(TEXT_PREVIEW_MAX)} premiers)` : '');
+    body.replaceChildren(pre);
+    return;
+  }
+  s.previewUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
+  const el = document.createElement({ image: 'img', video: 'video', audio: 'audio', pdf: 'iframe' }[kind]);
+  if (kind === 'image') el.alt = name;
+  if (kind === 'video' || kind === 'audio') { el.controls = true; el.preload = 'metadata'; el.playsInline = true; }
+  if (kind === 'pdf') el.title = `Aperçu de ${name}`;
+  el.addEventListener('error', () => { if (s?.previewToken === token) note('Format non lisible par ce navigateur. Enregistrez le fichier pour l\'ouvrir.'); });
+  el.src = s.previewUrl;
+  body.replaceChildren(el);
+}
+
+function previewButton(where, i, name) {
+  return `<button class="btn-secondary" type="button" data-preview="${where}:${i}" title="Aperçu" aria-label="Aperçu de ${escapeHtml(name)}"><i data-lucide="eye"></i></button>`;
 }
 
 function closeReceive(keepFiles) {
@@ -347,8 +506,8 @@ function closeReceive(keepFiles) {
 
 function clearIncoming() {
   if (!s) return;
-  s.incoming.forEach((f) => { if (f.url) URL.revokeObjectURL(f.url); f.parts = []; });
-  s.incoming = [];
+  s.incoming.forEach((f) => { if (f.url) URL.revokeObjectURL(f.url); f.parts = []; f.blob = null; });
+  s.incoming = []; s.pending = [];
   s.recvTotal = 0; s.recvGot = 0;
   renderIncoming();
 }
@@ -365,9 +524,14 @@ function renderSendFiles() {
   if (!list) return;
   const locked = s.sendState !== 'idle';
   list.innerHTML = s.files.length
-    ? s.files.map((f, i) => `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${formatBytes(f.size)}</span></div>${locked ? '' : `<button class="btn-secondary" type="button" data-remove="${i}" aria-label="Retirer ${escapeHtml(f.name)}"><i data-lucide="x"></i></button>`}</article>`).join('')
+    ? s.files.map((f, i) => {
+      const { name, dir } = splitPath(pathOf(f));
+      const remove = locked ? '' : `<button class="btn-secondary" type="button" data-remove="${i}" title="Retirer" aria-label="Retirer ${escapeHtml(name)}"><i data-lucide="x"></i></button>`;
+      return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(name)}</strong><span>${dir ? `${escapeHtml(dir)} · ` : ''}${formatBytes(f.size)}</span></div><div class="ftx-file__actions">${previewButton('send', i, name)}${remove}</div></article>`;
+    }).join('')
     : '<p class="security-tools__hint">Aucun fichier sélectionné.</p>';
-  q('[data-send-summary]').textContent = s.files.length ? `${s.files.length} fichier(s) · ${formatBytes(totalSize(s.files))}` : '';
+  const folders = new Set(s.files.map((f) => splitPath(pathOf(f)).dir.split('/')[0]).filter(Boolean)).size;
+  q('[data-send-summary]').textContent = s.files.length ? `${s.files.length} fichier(s)${folders ? ` dans ${folders} dossier(s)` : ''} · ${formatBytes(totalSize(s.files))}` : '';
   icons();
 }
 
@@ -398,8 +562,8 @@ function renderIncoming() {
   list.innerHTML = s.incoming.map((f, i) => {
     const pct = f.size ? (f.got / f.size) * 100 : (f.url ? 100 : 0);
     const state = f.url ? (f.ok ? 'Prêt' : 'Incomplet') : s.recvState === 'receiving' ? `${Math.floor(pct)} %` : 'En attente';
-    const btn = f.url ? `<button class="btn-secondary" type="button" data-save="${i}"><i data-lucide="download"></i> Enregistrer</button>` : '';
-    return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${formatBytes(f.size)} · ${state}</span></div>${btn}${s.recvState === 'receiving' || f.url ? progress(f.url ? 100 : pct) : ''}</article>`;
+    const btn = f.url ? `<div class="ftx-file__actions">${previewButton('recv', i, f.name)}<button class="btn-secondary" type="button" data-save="${i}"><i data-lucide="download"></i> Enregistrer</button></div>` : '';
+    return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${f.dir ? `${escapeHtml(f.dir)} · ` : ''}${formatBytes(f.size)} · ${state}</span></div>${btn}${s.recvState === 'receiving' || f.url ? progress(f.url ? 100 : pct) : ''}</article>`;
   }).join('');
   const sum = q('[data-recv-summary]');
   if (s.incoming.length) {
@@ -416,6 +580,7 @@ function updateControls() {
   const ss = s.sendState, rs = s.recvState;
   const sharing = ss === 'sharing';
   s.zone.setDisabled(!s.ready || ss !== 'idle');
+  q('[data-action="pick-folder"]').disabled = !s.ready || ss !== 'idle';
   q('[data-share]').hidden = !sharing;
   const start = q('[data-action="start"]');
   start.disabled = !s.ready || ss !== 'idle' || !s.files.length;
@@ -429,7 +594,14 @@ function updateControls() {
   q('[data-action="connect"]').disabled = !s.ready || (rs !== 'idle' && rs !== 'done');
   q('[data-action="accept"]').hidden = rs !== 'offered';
   q('[data-action="cancel"]').hidden = !['connecting', 'offered', 'receiving'].includes(rs);
-  q('[data-action="save-all"]').hidden = rs !== 'done' || s.incoming.filter((f) => f.url).length < 2;
+  const ready = s.incoming.filter((f) => f.blob);
+  const tree = ready.some((f) => f.dir);
+  const picker = typeof window.showDirectoryPicker === 'function';
+  const saveAllBtn = q('[data-action="save-all"]');
+  saveAllBtn.hidden = rs !== 'done' || (!tree && ready.length < 2);
+  saveAllBtn.lastChild.textContent = tree ? (picker ? ' Enregistrer dans un dossier' : ' Télécharger en ZIP') : ' Tout enregistrer';
+  saveAllBtn.title = tree ? (picker ? 'Choisissez un dossier : l\'arborescence reçue y est recréée.' : 'Ce navigateur ne peut pas écrire de dossier : l\'arborescence est conservée dans un ZIP.') : '';
+  q('[data-action="zip"]').hidden = rs !== 'done' || ready.length < 2 || (tree && !picker);
 }
 
 /* ==========================================================================
@@ -439,7 +611,11 @@ const CONTENT = `
   <div class="security-tools__layout ftx">
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Envoyer</h3><p>Déposez les fichiers puis partagez le code avec le destinataire.</p></div></div>
-      ${createDropzone({ id: 'send', title: 'Glissez-déposez vos fichiers ici', hint: 'ou cliquez pour parcourir · tous formats, plusieurs fichiers', label: 'Choisir les fichiers à envoyer', multiple: true })}
+      ${createDropzone({ id: 'send', title: 'Glissez-déposez vos fichiers ou dossiers ici', hint: 'ou cliquez pour choisir des fichiers · tous formats', label: 'Choisir les fichiers à envoyer', multiple: true })}
+      <div class="security-tools__actions">
+        <button class="btn-secondary" type="button" data-action="pick-folder"><i data-lucide="folder-up"></i> Choisir un dossier</button>
+        <input type="file" data-folder-input webkitdirectory multiple hidden>
+      </div>
       <div class="data-tools__parts" data-send-files></div>
       <p class="security-tools__hint" data-send-summary></p>
       <div class="security-tools__actions">
@@ -468,13 +644,21 @@ const CONTENT = `
       </div>
       <div class="security-tools__actions">
         <button class="btn-primary" type="button" data-action="accept" hidden><i data-lucide="download"></i> Recevoir</button>
-        <button class="btn-secondary" type="button" data-action="save-all" hidden><i data-lucide="download"></i> Tout enregistrer</button>
+        <button class="btn-secondary" type="button" data-action="save-all" hidden><i data-lucide="download"></i><span> Tout enregistrer</span></button>
+        <button class="btn-secondary" type="button" data-action="zip" hidden><i data-lucide="file-archive"></i> Télécharger en ZIP</button>
         <button class="btn-secondary" type="button" data-action="cancel" hidden><i data-lucide="x"></i> Annuler</button>
       </div>
       <p class="security-tools__hint" data-recv-summary></p>
       <div class="data-tools__parts" data-recv-files></div>
     </section>
   </div>
+  <dialog class="file-preview" data-preview-dialog aria-labelledby="ftx-preview-name">
+    <header class="file-preview__head">
+      <div><strong id="ftx-preview-name" data-preview-name></strong><span data-preview-meta></span></div>
+      <button class="btn-secondary" type="button" data-action="close-preview" title="Fermer" aria-label="Fermer l'aperçu"><i data-lucide="x"></i></button>
+    </header>
+    <div class="file-preview__body" data-preview-body></div>
+  </dialog>
   <p class="security-tools__hint">Pair à pair (WebRTC) : les fichiers vont directement d'un navigateur à l'autre, chiffrés, sans limite de taille imposée. Seule la mise en relation passe par le serveur public PeerJS (connexion internet requise). Les fichiers reçus restent en mémoire jusqu'à leur enregistrement.</p>`;
 
 /* ==========================================================================
@@ -490,13 +674,32 @@ export function mount(container, ctx) {
   s = {
     ctx, ready: !unsupportedMsg, unsupportedMsg,
     files: [], sendState: 'idle', peer: null, code: '', link: '', receivers: new Map(),
-    recvState: 'idle', rpeer: null, rconn: null, incoming: [], cur: null,
+    recvState: 'idle', rpeer: null, rconn: null, incoming: [], pending: [], cur: null,
+    previewUrl: '', previewToken: 0,
     recvTotal: 0, recvGot: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
     zone: null,
   };
-  s.zone = bindDropzone(ui, { id: 'send', multiple: true, onFiles: addFiles });
+  s.zone = bindDropzone(ui, { id: 'send', multiple: true, folders: true, onFiles: addFiles });
+
+  const dlg = q('[data-preview-dialog]');
+  // Événement « close » asynchrone : ne vide rien si un autre aperçu a été rouvert entre-temps.
+  dlg.addEventListener('close', () => { if (!dlg.open) closePreviewMedia(); }, { signal: ui.signal });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }, { signal: ui.signal }); // clic sur le fond
 
   ui.on('click', async (e) => {
+    const pv = e.target.closest('[data-preview]');
+    if (pv) {
+      const [where, idx] = pv.dataset.preview.split(':');
+      if (where === 'send') {
+        const f = s.files[Number(idx)];
+        const { name, dir } = splitPath(pathOf(f || {}));
+        if (f) openPreview(f, name, `${dir ? `${dir} · ` : ''}${formatBytes(f.size)}`);
+      } else {
+        const f = s.incoming[Number(idx)];
+        if (f?.blob) openPreview(f.blob, f.name, `${f.dir ? `${f.dir} · ` : ''}${formatBytes(f.size)}`);
+      }
+      return;
+    }
     const rm = e.target.closest('[data-remove]');
     if (rm && s.sendState === 'idle') { s.files.splice(Number(rm.dataset.remove), 1); updateControls(); return; }
     const sv = e.target.closest('[data-save]');
@@ -510,11 +713,21 @@ export function mount(container, ctx) {
       case 'connect': connect(); break;
       case 'accept': accept(); break;
       case 'save-all': saveAll(); break;
+      case 'zip': saveZip(s.incoming.filter((f) => f.blob)).catch((err) => ui.setStatus(`Archive impossible : ${err?.message || err}.`, 'error')); break;
+      case 'pick-folder': q('[data-folder-input]').click(); break;
+      case 'close-preview': q('[data-preview-dialog]').close(); break;
       case 'cancel': closeReceive(); ui.setStatus('Réception annulée.'); break;
       default: break;
     }
   });
   ui.on('input', (e) => { if (e.target.matches('[data-join]')) e.target.value = cleanCode(e.target.value); });
+  ui.on('change', (e) => {
+    if (!e.target.matches('[data-folder-input]')) return;
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (files.length) addFiles(files);
+    else ui.setStatus('Dossier vide : aucun fichier à envoyer.', 'error');
+  });
   ui.on('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-join]')) connect(); });
   ui.on('focusin', (e) => { if (e.target.matches('[data-link]')) e.target.select(); });
 
@@ -532,6 +745,8 @@ export function mount(container, ctx) {
 
 export function unmount() {
   if (!s) return;
+  try { q('[data-preview-dialog]')?.close(); } catch { /* ignoré */ }
+  closePreviewMedia();
   stopSharing(true);
   closeReceive(true);
   clearIncoming();
