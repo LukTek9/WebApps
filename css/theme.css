@@ -3192,6 +3192,12 @@ select option {
 .scrrec-check { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; font-size: var(--font-size-sm); }
 .scrrec-check input { width: 18px; height: 18px; accent-color: var(--cat-video); cursor: pointer; }
 .scrrec-check input:disabled { cursor: not-allowed; }
+/* Case stylée : coche toujours blanche (accent-color natif alterne blanc / noir selon la clarté de la couleur) */
+.scrrec-check input[type="checkbox"] { appearance: none; -webkit-appearance: none; position: relative; flex: none; margin: 0; border: 1.5px solid var(--color-border); border-radius: var(--radius-sm, 4px); background: var(--color-surface); transition: background var(--transition), border-color var(--transition); }
+.scrrec-check input[type="checkbox"]:checked { background: var(--cat-video); border-color: var(--cat-video); }
+.scrrec-check input[type="checkbox"]:checked::after { content: ""; position: absolute; left: 5px; top: 1.5px; width: 5px; height: 10px; border: solid var(--color-text-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.scrrec-check input[type="checkbox"]:focus-visible { outline: 2px solid var(--cat-video); outline-offset: 1px; }
+.scrrec-check input[type="checkbox"]:disabled { opacity: 0.5; }
 .scrrec-hint { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .scrrec-stage { position: relative; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
 .scrrec-view { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); }
@@ -3632,7 +3638,13 @@ select option {
 .lstream-pane[hidden], .lstream-share[hidden], .lstream-stats[hidden] { display: none; }
 .lstream-span { grid-column: 1 / -1; }
 .lstream-rate { display: flex; align-items: center; gap: var(--space-3); color: var(--color-text-muted); }
-.lstream-rate input[type="range"] { flex: 1; min-width: 120px; accent-color: var(--cat-video); cursor: pointer; }
+/* Curseur stylé : partie remplie = couleur active, reste toujours clair (--fill posé en JS) */
+.lstream-rate input[type="range"] { --fill: 0%; flex: 1; min-width: 120px; height: 18px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
+.lstream-rate input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: var(--radius-pill); background: linear-gradient(to right, var(--cat-video) var(--fill), var(--color-border) var(--fill)); }
+.lstream-rate input[type="range"]::-moz-range-track { height: 6px; border-radius: var(--radius-pill); background: var(--color-border); }
+.lstream-rate input[type="range"]::-moz-range-progress { height: 6px; border-radius: var(--radius-pill); background: var(--cat-video); }
+.lstream-rate input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border-radius: 50%; border: 3px solid var(--color-text-on-primary); background: var(--cat-video); box-shadow: 0 1px 4px color-mix(in srgb, var(--color-text) 30%, transparent); }
+.lstream-rate input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; border: 3px solid var(--color-text-on-primary); background: var(--cat-video); box-shadow: 0 1px 4px color-mix(in srgb, var(--color-text) 30%, transparent); }
 .lstream input[type="number"], .lstream input[type="text"] { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); color: var(--color-text); font: inherit; font-variant-numeric: tabular-nums; }
 .lstream input[type="number"] { width: 7.5em; }
 .lstream input:focus-visible { outline: 2px solid var(--cat-video); outline-offset: 1px; }
@@ -4080,6 +4092,19 @@ body:has(#home-view:not([hidden])) { background-color: var(--color-bg); }
   --color-primary-soft: color-mix(in srgb, var(--theme-accent) 12%, white);
   --primary: var(--theme-accent);
   --accent: var(--theme-accent);
+  /* Dans l'espace outil, les couleurs de catégorie suivent la catégorie active (boutons, curseurs, cases, outils associés). */
+  --cat-pdf: var(--theme-accent);
+  --cat-audio: var(--theme-accent);
+  --cat-video: var(--theme-accent);
+  --cat-image: var(--theme-accent);
+  --cat-text: var(--theme-accent);
+  --cat-dev: var(--theme-accent);
+  --cat-security: var(--theme-accent);
+  --cat-utils: var(--theme-accent);
+  --cat-color: var(--theme-accent);
+  --cat-data: var(--theme-accent);
+  --cat-calc: var(--theme-accent);
+  --cat-utility: var(--theme-accent);
 }
 
 .workspace .btn,
