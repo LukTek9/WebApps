@@ -89,6 +89,7 @@ function renderFilters() {
     btn.addEventListener('click', () => navigate(cat.id === 'all' ? '' : `#cat-${cat.id}`));
     els.filters.appendChild(btn);
   }
+  refreshIcons(); // sinon les <i data-lucide> recréés restent vides jusqu'au prochain rendu
   centerChip(els.filters.querySelector('.is-active'), 'auto');
 }
 
