@@ -89,6 +89,37 @@
       </div>
     </section>
 
+    <section id="category-view" class="category-page" hidden>
+      <div class="container">
+        <div class="workspace__bar">
+          <button class="workspace__back" id="category-back" type="button">
+            <i data-lucide="arrow-left"></i> Accueil
+          </button>
+        </div>
+        <header class="category-page__head">
+          <span class="category-page__icon" id="category-icon" aria-hidden="true"></span>
+          <div class="category-page__text">
+            <h1 id="category-title"></h1>
+            <p id="category-count" aria-live="polite"></p>
+          </div>
+        </header>
+        <form class="tool-search category-page__search" id="category-search" role="search">
+          <i data-lucide="search" aria-hidden="true"></i>
+          <label class="sr-only" for="category-search-input">Rechercher dans cette catégorie</label>
+          <input id="category-search-input" type="search" placeholder="Rechercher dans cette catégorie" autocomplete="off">
+          <button class="tool-search__clear" id="category-search-clear" type="button" aria-label="Effacer la recherche" hidden>
+            <i data-lucide="x" aria-hidden="true"></i>
+          </button>
+        </form>
+        <div class="tools-grid" id="category-grid"></div>
+        <div class="tools-empty" id="category-empty" hidden>
+          <span class="tools-empty__icon"><i data-lucide="search-x" aria-hidden="true"></i></span>
+          <h3>Aucun outil trouvé</h3>
+          <p>Essayez un autre mot-clé.</p>
+        </div>
+      </div>
+    </section>
+
     <section id="workspace" class="workspace" hidden>
       <div class="container">
         <div class="workspace__bar">
