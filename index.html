@@ -17,7 +17,11 @@
         <span class="brand__logo"><i data-lucide="wrench"></i></span>
         <span class="brand__name">WebApp Tools</span>
       </button>
-      <nav class="filters" id="filters" aria-label="Catégories"></nav>
+      <div class="filters-rail">
+        <button class="filters-arrow filters-arrow--prev is-hidden" id="filters-prev" type="button" aria-label="Faire défiler les catégories vers la gauche" aria-controls="filters"><i data-lucide="chevron-left" aria-hidden="true"></i></button>
+        <nav class="filters" id="filters" aria-label="Catégories"></nav>
+        <button class="filters-arrow filters-arrow--next is-hidden" id="filters-next" type="button" aria-label="Faire défiler les catégories vers la droite" aria-controls="filters"><i data-lucide="chevron-right" aria-hidden="true"></i></button>
+      </div>
     </div>
   </header>
 
