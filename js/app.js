@@ -16,6 +16,8 @@ const els = {
   home: $('home-view'),
   grid: $('tools-grid'),
   filters: $('filters'),
+  filtersPrev: $('filters-prev'),
+  filtersNext: $('filters-next'),
   workspace: $('workspace'),
   title: $('workspace-title'),
   body: $('workspace-body'),
@@ -609,6 +611,29 @@ els.filters.addEventListener('wheel', (event) => {
   event.preventDefault();
   els.filters.scrollLeft += event.deltaY;
 }, { passive: false });
+// Flèches du rail : visibles seulement s'il reste des puces cachées de leur côté.
+function syncRailArrows() {
+  const { filters: rail, filtersPrev: prev, filtersNext: next } = els;
+  const max = rail.scrollWidth - rail.clientWidth;
+  const states = [[prev, rail.scrollLeft > 2], [next, rail.scrollLeft < max - 2]];
+  for (const [btn, show] of states) {
+    if (!show && document.activeElement === btn) states.find(([other, ok]) => other !== btn && ok)?.[0].focus(); // garde le focus clavier
+    btn.classList.toggle('is-hidden', !show);
+    btn.tabIndex = show ? 0 : -1;
+  }
+  rail.parentElement.classList.toggle('can-prev', states[0][1]);
+  rail.parentElement.classList.toggle('can-next', states[1][1]);
+}
+let railTicking = false;
+els.filters.addEventListener('scroll', () => {
+  if (railTicking) return;
+  railTicking = true;
+  requestAnimationFrame(() => { railTicking = false; syncRailArrows(); });
+}, { passive: true });
+new ResizeObserver(syncRailArrows).observe(els.filters);
+for (const [btn, dir] of [[els.filtersPrev, -1], [els.filtersNext, 1]]) {
+  btn.addEventListener('click', () => els.filters.scrollBy({ left: dir * els.filters.clientWidth * 0.8, behavior: scrollBehavior() }));
+}
 if (els.scrollBg) new MutationObserver(syncCurrentCategory).observe(els.scrollBg, { attributes: true, attributeFilter: ['data-active-category'] });
 els.searchInput.addEventListener('input', () => {
   state.query = els.searchInput.value;
