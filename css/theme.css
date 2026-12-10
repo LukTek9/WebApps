@@ -138,7 +138,14 @@ body {
   line-height: var(--line-height);
   color: var(--color-text);
   background: var(--color-bg);
+  /* Pied de page collé en bas sur les pages courtes : main prend la place restante. */
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
+
+body > main { flex: 1 0 auto; }
 
 body::before {
   position: fixed;
