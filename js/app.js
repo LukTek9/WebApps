@@ -35,9 +35,19 @@ const els = {
   random: $('hero-random'),
   toTop: $('to-top'),
   scrollBg: $('scroll-bg'),
+  cat: $('category-view'),
+  catBack: $('category-back'),
+  catIcon: $('category-icon'),
+  catTitle: $('category-title'),
+  catCount: $('category-count'),
+  catSearch: $('category-search'),
+  catInput: $('category-search-input'),
+  catClear: $('category-search-clear'),
+  catGrid: $('category-grid'),
+  catEmpty: $('category-empty'),
 };
 
-const state = { category: 'all', query: '', activeModule: null, loaded: new Map() };
+const state = { category: 'all', query: '', catQuery: '', activeModule: null, loaded: new Map() };
 const toolMotions = ['tilt', 'bounce', 'spin', 'pulse', 'swing', 'flip'];
 
 /** Rafraîchit les icônes Lucide (no-op si CDN indisponible). */
@@ -74,10 +84,7 @@ function renderFilters() {
     count.className = 'filter-btn__count';
     count.textContent = String(cat.id === 'all' ? tools.length : tools.filter((tool) => tool.category === cat.id).length);
     btn.append(icon, label, count);
-    btn.addEventListener('click', () => {
-      selectCategory(cat.id);
-      window.scrollTo({ top: 0, behavior: scrollBehavior() });
-    });
+    btn.addEventListener('click', () => navigate(cat.id === 'all' ? '' : `#cat-${cat.id}`));
     els.filters.appendChild(btn);
   }
   centerChip(els.filters.querySelector('.is-active'), 'auto');
@@ -90,14 +97,6 @@ function centerChip(chip, behavior = scrollBehavior()) {
 }
 
 const scrollBehavior = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
-
-/** Change le filtre de catégorie (thème, puces, grille). */
-function selectCategory(id) {
-  state.category = id;
-  setActiveThemeColor(id);
-  renderFilters();
-  renderGrid();
-}
 
 /* ---------- Tuiles de catégories (accueil « Tout ») : saut vers la section ---------- */
 function renderCategoryTiles() {
@@ -120,23 +119,9 @@ function renderCategoryTiles() {
     count.className = 'cat-tile__count';
     count.textContent = String(tools.filter((tool) => tool.category === cat.id).length);
     tile.append(icon, label, count);
-    tile.addEventListener('click', () => jumpToCategory(cat.id));
+    tile.addEventListener('click', () => navigate(`#cat-${cat.id}`));
     return tile;
   }));
-}
-
-/** Défile jusqu'à la section d'une catégorie (vue « Tout », recherche effacée). */
-function jumpToCategory(id) {
-  // Grille re-rendue : saut instantané (le ScrollTrigger.refresh différé interromprait un scroll fluide).
-  let behavior = scrollBehavior();
-  if (state.category !== 'all' || state.query) {
-    state.query = '';
-    els.searchInput.value = '';
-    els.searchClear.hidden = true;
-    selectCategory('all');
-    behavior = 'auto';
-  }
-  els.grid.querySelector(`.category-section[data-category="${id}"]`)?.scrollIntoView({ behavior, block: 'start' });
 }
 
 /* Repère de la catégorie visible : suit le fond de scroll (data-active-category posé par initCategoryScrollBg). */
@@ -184,7 +169,7 @@ function createToolCard(tool) {
   go.appendChild(goIcon);
 
   card.append(icon, title, desc, go);
-  card.addEventListener('click', () => openTool(tool.id));
+  card.addEventListener('click', () => navigate(`#${tool.id}`));
   bindMiddleClickNewTab(card, `#${tool.id}`);
   return card;
 }
@@ -360,12 +345,9 @@ function renderGrid() {
       const more = document.createElement('button');
       more.type = 'button';
       more.className = 'category-section__more';
-      more.setAttribute('aria-label', `Afficher uniquement ${category.label}`);
-      more.innerHTML = '<span>Filtrer</span><i data-lucide="arrow-right" aria-hidden="true"></i>';
-      more.addEventListener('click', () => {
-        selectCategory(category.id);
-        window.scrollTo({ top: 0, behavior: scrollBehavior() });
-      });
+      more.setAttribute('aria-label', `Ouvrir la page ${category.label}`);
+      more.innerHTML = '<span>Ouvrir</span><i data-lucide="arrow-right" aria-hidden="true"></i>';
+      heading.addEventListener('click', () => navigate(`#cat-${category.id}`));
       heading.append(badge, title, count, more);
 
       const grid = document.createElement('div');
@@ -458,19 +440,19 @@ els.relatedList.addEventListener('click', (event) => {
   if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return; // nouvel onglet : comportement natif
   event.preventDefault();
   if (link.dataset.toolId === state.activeToolId) return;
-  try { state.activeModule?.unmount?.(); } catch (err) { console.error(err); }
-  state.activeModule = null;
-  openTool(link.dataset.toolId);
+  navigate(`#${link.dataset.toolId}`);
 });
 
 async function openTool(id) {
   const tool = tools.find((t) => t.id === id);
   if (!tool) return;
 
+  unmountTool();
   state.activeToolId = id;
   renderRelated(tool);
   setActiveThemeColor(tool.category);
   els.home.hidden = true;
+  els.cat.hidden = true;
   els.workspace.hidden = false;
   // Même fond que la page de la catégorie de l'outil (couleur + motif).
   initCategoryScrollBg(null, categories.find((c) => c.id === tool.category));
@@ -478,7 +460,6 @@ async function openTool(id) {
   els.title.textContent = tool.name;
   showStatus('Chargement…');
   window.scrollTo({ top: 0 });
-  history.replaceState(null, '', `#${id}`);
 
   try {
     // Lazy loading : import dynamique, mis en cache après le 1er chargement
@@ -496,32 +477,112 @@ async function openTool(id) {
   }
 }
 
-function closeTool() {
+function unmountTool() {
   try { state.activeModule?.unmount?.(); } catch (err) { console.error(err); }
   state.activeModule = null;
   state.activeToolId = null;
   els.related.hidden = true;
-  setActiveThemeColor(state.category);
   els.body.innerHTML = '';
+}
+
+/* ---------- Routage par ancre : '' accueil, #cat-<id> catégorie, #<id> outil ---------- */
+function navigate(hash) {
+  history.pushState(null, '', hash || location.pathname + location.search);
+  route();
+}
+
+function showHome() {
+  unmountTool();
+  state.category = 'all';
+  setActiveThemeColor('all');
+  renderFilters();
   els.workspace.hidden = true;
+  els.cat.hidden = true;
   els.home.hidden = false;
   animateHomeEnter(els.home);
   syncCategoryBg();
-  history.replaceState(null, '', location.pathname);
+  syncCurrentCategory();
+  window.scrollTo({ top: 0 });
+}
+
+function renderCategoryPage() {
+  const cat = categories.find((c) => c.id === state.category);
+  const q = buildQuery(state.catQuery);
+  const list = tools
+    .map((tool) => ({ tool, s: q ? scoreTool(tool, q) : 1 }))
+    .filter(({ tool, s }) => tool.category === cat.id && s > 0)
+    .sort((a, b) => b.s - a.s) // tri stable : ordre de la config sans requête
+    .map(({ tool }) => tool);
+  els.catGrid.replaceChildren(...list.map(createToolCard));
+  els.catCount.textContent = `${list.length} ${list.length === 1 ? 'outil' : 'outils'}${q ? ' trouvés' : ''}`;
+  els.catGrid.hidden = !list.length;
+  els.catEmpty.hidden = list.length > 0;
+  refreshIcons();
+  animateHeroAndGrid(els.cat);
+}
+
+function showCategory(id) {
+  const cat = categories.find((c) => c.id === id);
+  unmountTool();
+  state.category = id;
+  state.catQuery = '';
+  els.catInput.value = '';
+  els.catClear.hidden = true;
+  setActiveThemeColor(id);
+  renderFilters();
+  document.title = `${cat.label} — WebApp Tools`;
+  els.cat.style.setProperty('--category-color', cat.color);
+  els.catIcon.replaceChildren(document.createElement('i'));
+  els.catIcon.firstChild.setAttribute('data-lucide', cat.icon); // Lucide remplace le <i> par un <svg>
+  els.catTitle.textContent = cat.label;
+  els.home.hidden = true;
+  els.workspace.hidden = true;
+  els.cat.hidden = false;
+  initCategoryScrollBg(null, cat);
+  animateWorkspaceEnter(els.cat);
+  renderCategoryPage();
+  window.scrollTo({ top: 0 });
+}
+
+function route() {
+  const id = decodeURIComponent(location.hash.slice(1));
+  document.title = 'WebApp Tools — Boîte à outils en ligne';
+  if (id.startsWith('cat-') && categories.some((c) => c.id === id.slice(4) && c.id !== 'all')) showCategory(id.slice(4));
+  else if (tools.some((t) => t.id === id)) openTool(id);
+  else showHome();
 }
 
 /* ---------- Init ---------- */
 setActiveThemeColor(state.category);
-els.back.addEventListener('click', closeTool);
-els.brand.addEventListener('click', closeTool);
-bindMiddleClickNewTab(els.back);
+els.back.addEventListener('click', () => {
+  const tool = tools.find((t) => t.id === state.activeToolId);
+  navigate(tool ? `#cat-${tool.category}` : '');
+});
+els.brand.addEventListener('click', () => navigate(''));
+els.catBack.addEventListener('click', () => navigate(''));
+window.addEventListener('popstate', route);
+els.catSearch.addEventListener('submit', (event) => {
+  event.preventDefault();
+  els.catGrid.querySelector('.tool-card')?.click();
+});
+els.catInput.addEventListener('input', () => {
+  state.catQuery = els.catInput.value;
+  els.catClear.hidden = !state.catQuery;
+  renderCategoryPage();
+});
+els.catClear.addEventListener('click', () => {
+  els.catInput.value = '';
+  els.catInput.dispatchEvent(new Event('input'));
+  els.catInput.focus();
+});
 bindMiddleClickNewTab(els.brand);
+bindMiddleClickNewTab(els.catBack);
 // Entrée : ouvre le premier résultat de la recherche.
 els.search.addEventListener('submit', (event) => {
   event.preventDefault();
   if (state.query.trim()) els.grid.querySelector('.tool-card')?.click();
 });
-els.random.addEventListener('click', () => openTool(tools[Math.floor(Math.random() * tools.length)].id));
+els.random.addEventListener('click', () => navigate(`#${tools[Math.floor(Math.random() * tools.length)].id}`));
 els.toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: scrollBehavior() }));
 {
   let ticking = false;
@@ -534,7 +595,7 @@ els.toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: sc
   window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(syncToTop); } }, { passive: true });
 }
 // Spot lumineux qui suit le pointeur sur les cartes (souris uniquement).
-els.grid.addEventListener('pointermove', (event) => {
+for (const grid of [els.grid, els.catGrid]) grid.addEventListener('pointermove', (event) => {
   if (event.pointerType !== 'mouse') return;
   const card = event.target.closest('.tool-card');
   if (!card) return;
@@ -562,12 +623,9 @@ els.searchClear.addEventListener('click', () => {
   els.searchInput.focus();
 });
 els.reset.addEventListener('click', () => {
-  state.category = 'all';
-  setActiveThemeColor(state.category);
   state.query = '';
   els.searchInput.value = '';
   els.searchClear.hidden = true;
-  renderFilters();
   renderGrid();
   els.searchInput.focus();
 });
@@ -576,9 +634,9 @@ document.addEventListener('keydown', (event) => {
   const target = event.target;
   const isTyping = target instanceof HTMLElement
     && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-  if (event.key === '/' && !isTyping && !els.home.hidden) {
+  if (event.key === '/' && !isTyping && (!els.home.hidden || !els.cat.hidden)) {
     event.preventDefault();
-    els.searchInput.focus();
+    (els.home.hidden ? els.catInput : els.searchInput).focus();
   }
   if (event.key === 'Escape' && document.activeElement === els.searchInput) {
     els.searchClear.click();
@@ -599,6 +657,5 @@ initMobileHeaderAutoHide(document.querySelector('.site-header'));
   }
 }
 
-// Deep link : index.html#<tool-id>
-const hashId = location.hash.slice(1);
-if (hashId) openTool(hashId);
+// Deep link : index.html#<tool-id> ou #cat-<id>
+if (location.hash.slice(1)) route();
