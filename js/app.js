@@ -31,6 +31,10 @@ const els = {
   heroToolCount: $('hero-tool-count'),
   empty: $('tools-empty'),
   reset: $('tools-reset'),
+  tiles: $('cat-tiles'),
+  random: $('hero-random'),
+  toTop: $('to-top'),
+  scrollBg: $('scroll-bg'),
 };
 
 const state = { category: 'all', query: '', activeModule: null, loaded: new Map() };
@@ -56,6 +60,7 @@ function renderFilters() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'filter-btn' + (cat.id === state.category ? ' is-active' : '');
+    btn.dataset.category = cat.id;
     btn.style.setProperty('--filter-color', cat.id === 'all' ? 'var(--color-primary)' : cat.color);
     btn.setAttribute('aria-pressed', String(cat.id === state.category));
     const icon = document.createElement('i');
@@ -70,17 +75,78 @@ function renderFilters() {
     count.textContent = String(cat.id === 'all' ? tools.length : tools.filter((tool) => tool.category === cat.id).length);
     btn.append(icon, label, count);
     btn.addEventListener('click', () => {
-      state.category = cat.id;
-      setActiveThemeColor(state.category);
-      renderFilters();
-      renderGrid();
-      window.scrollTo({
-        top: 0,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-      });
+      selectCategory(cat.id);
+      window.scrollTo({ top: 0, behavior: scrollBehavior() });
     });
     els.filters.appendChild(btn);
   }
+  centerChip(els.filters.querySelector('.is-active'), 'auto');
+}
+
+/** Centre une puce dans le rail défilant (horizontal seulement, sans bouger la page). */
+function centerChip(chip, behavior = scrollBehavior()) {
+  if (!chip || els.filters.scrollWidth <= els.filters.clientWidth) return;
+  els.filters.scrollTo({ left: chip.offsetLeft - (els.filters.clientWidth - chip.offsetWidth) / 2, behavior });
+}
+
+const scrollBehavior = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
+/** Change le filtre de catégorie (thème, puces, grille). */
+function selectCategory(id) {
+  state.category = id;
+  setActiveThemeColor(id);
+  renderFilters();
+  renderGrid();
+}
+
+/* ---------- Tuiles de catégories (accueil « Tout ») : saut vers la section ---------- */
+function renderCategoryTiles() {
+  els.tiles.replaceChildren(...categories.filter(({ id }) => id !== 'all').map((cat) => {
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'cat-tile';
+    tile.dataset.category = cat.id;
+    tile.style.setProperty('--category-color', cat.color);
+    const icon = document.createElement('span');
+    icon.className = 'cat-tile__icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const i = document.createElement('i');
+    i.setAttribute('data-lucide', cat.icon);
+    icon.appendChild(i);
+    const label = document.createElement('span');
+    label.className = 'cat-tile__label';
+    label.textContent = cat.label;
+    const count = document.createElement('span');
+    count.className = 'cat-tile__count';
+    count.textContent = String(tools.filter((tool) => tool.category === cat.id).length);
+    tile.append(icon, label, count);
+    tile.addEventListener('click', () => jumpToCategory(cat.id));
+    return tile;
+  }));
+}
+
+/** Défile jusqu'à la section d'une catégorie (vue « Tout », recherche effacée). */
+function jumpToCategory(id) {
+  // Grille re-rendue : saut instantané (le ScrollTrigger.refresh différé interromprait un scroll fluide).
+  let behavior = scrollBehavior();
+  if (state.category !== 'all' || state.query) {
+    state.query = '';
+    els.searchInput.value = '';
+    els.searchClear.hidden = true;
+    selectCategory('all');
+    behavior = 'auto';
+  }
+  els.grid.querySelector(`.category-section[data-category="${id}"]`)?.scrollIntoView({ behavior, block: 'start' });
+}
+
+/* Repère de la catégorie visible : suit le fond de scroll (data-active-category posé par initCategoryScrollBg). */
+function syncCurrentCategory() {
+  const current = els.home.hidden ? '' : (els.scrollBg?.dataset.activeCategory ?? '');
+  const sectioned = state.category === 'all';
+  for (const el of document.querySelectorAll('.filter-btn[data-category], .cat-tile')) {
+    el.classList.toggle('is-current', sectioned && el.dataset.category === current);
+  }
+  if (sectioned && current) centerChip(els.filters.querySelector(`.filter-btn[data-category="${current}"]`));
 }
 
 function motionForTool(id) {
@@ -110,7 +176,14 @@ function createToolCard(tool) {
   desc.className = 'tool-card__desc';
   desc.textContent = tool.description;
 
-  card.append(icon, title, desc);
+  const go = document.createElement('span');
+  go.className = 'tool-card__go';
+  go.setAttribute('aria-hidden', 'true');
+  const goIcon = document.createElement('i');
+  goIcon.setAttribute('data-lucide', 'arrow-up-right');
+  go.appendChild(goIcon);
+
+  card.append(icon, title, desc, go);
   card.addEventListener('click', () => openTool(tool.id));
   bindMiddleClickNewTab(card, `#${tool.id}`);
   return card;
@@ -272,13 +345,28 @@ function renderGrid() {
 
       const heading = document.createElement('div');
       heading.className = 'category-section__heading';
+      const badge = document.createElement('span');
+      badge.className = 'category-section__icon';
+      badge.setAttribute('aria-hidden', 'true');
+      const badgeIcon = document.createElement('i');
+      badgeIcon.setAttribute('data-lucide', category.icon);
+      badge.appendChild(badgeIcon);
       const title = document.createElement('h3');
       title.className = 'category-section__title';
       title.textContent = category.label;
       const count = document.createElement('span');
       count.className = 'category-section__count';
       count.textContent = `${categoryTools.length} ${categoryTools.length === 1 ? 'outil' : 'outils'}`;
-      heading.append(title, count);
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'category-section__more';
+      more.setAttribute('aria-label', `Afficher uniquement ${category.label}`);
+      more.innerHTML = '<span>Filtrer</span><i data-lucide="arrow-right" aria-hidden="true"></i>';
+      more.addEventListener('click', () => {
+        selectCategory(category.id);
+        window.scrollTo({ top: 0, behavior: scrollBehavior() });
+      });
+      heading.append(badge, title, count, more);
 
       const grid = document.createElement('div');
       grid.className = 'tools-grid';
@@ -299,6 +387,7 @@ function renderGrid() {
     : `${visible.length} ${resultLabel} ${showAll ? 'trouvés' : 'dans cette catégorie'}`;
   els.empty.hidden = visible.length > 0;
   els.grid.hidden = visible.length === 0;
+  els.tiles.hidden = state.category !== 'all' || Boolean(q);
   refreshIcons();
   animateHeroAndGrid(els.home);
   syncCategoryBg(showAll);
@@ -427,7 +516,39 @@ els.back.addEventListener('click', closeTool);
 els.brand.addEventListener('click', closeTool);
 bindMiddleClickNewTab(els.back);
 bindMiddleClickNewTab(els.brand);
-els.search.addEventListener('submit', (event) => event.preventDefault());
+// Entrée : ouvre le premier résultat de la recherche.
+els.search.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (state.query.trim()) els.grid.querySelector('.tool-card')?.click();
+});
+els.random.addEventListener('click', () => openTool(tools[Math.floor(Math.random() * tools.length)].id));
+els.toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: scrollBehavior() }));
+{
+  let ticking = false;
+  const syncToTop = () => {
+    ticking = false;
+    const show = window.scrollY > 700;
+    els.toTop.classList.toggle('is-visible', show);
+    els.toTop.inert = !show;
+  };
+  window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(syncToTop); } }, { passive: true });
+}
+// Spot lumineux qui suit le pointeur sur les cartes (souris uniquement).
+els.grid.addEventListener('pointermove', (event) => {
+  if (event.pointerType !== 'mouse') return;
+  const card = event.target.closest('.tool-card');
+  if (!card) return;
+  const rect = card.getBoundingClientRect();
+  card.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+  card.style.setProperty('--my', `${event.clientY - rect.top}px`);
+});
+// Molette verticale → défilement horizontal du rail de catégories quand il déborde.
+els.filters.addEventListener('wheel', (event) => {
+  if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY) || els.filters.scrollWidth <= els.filters.clientWidth) return;
+  event.preventDefault();
+  els.filters.scrollLeft += event.deltaY;
+}, { passive: false });
+if (els.scrollBg) new MutationObserver(syncCurrentCategory).observe(els.scrollBg, { attributes: true, attributeFilter: ['data-active-category'] });
 els.searchInput.addEventListener('input', () => {
   state.query = els.searchInput.value;
   els.searchClear.hidden = !state.query;
@@ -450,6 +571,7 @@ els.reset.addEventListener('click', () => {
   renderGrid();
   els.searchInput.focus();
 });
+renderCategoryTiles();
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   const isTyping = target instanceof HTMLElement
