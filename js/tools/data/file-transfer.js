@@ -7,9 +7,10 @@
  *    Chaque destinataire qui se connecte reçoit la liste ; l'envoi démarre quand il accepte.
  *    Dossiers : déposés ou choisis (« Choisir un dossier ») ; chaque fichier garde son chemin relatif (« dossier/sous/fichier »).
  *    Nombre de destinataires (1 par défaut) : total sur la durée du partage, au-delà connexion refusée (message `full`).
- *    Format des dossiers à la réception (choisi avant le code) : ZIP avec arborescence, ou fichiers individuels.
+ *    L'expéditeur voit la réception réelle (octets/fichiers reçus, `progress`/`done`) et ce que le destinataire a enregistré (`saved`).
  *  - Recevoir : saisie du code (ou lien `?transfer=CODE#file-transfer`) → liste → « Recevoir » → fichiers à enregistrer.
- *    Dossier reçu : selon le format de l'expéditeur, ZIP (+ « Enregistrer dans un dossier » si showDirectoryPicker) ou fichiers un par un.
+ *    Le destinataire choisit : ZIP (avec arborescence s'il y a des dossiers), « Enregistrer dans un dossier » (showDirectoryPicker), ou fichiers un par un.
+ *    La connexion reste ouverte après « done » pour remonter les enregistrements ; fermée à la prochaine connexion, à l'arrêt ou au démontage.
  *  - Aperçu (envoi et réception) : image, vidéo, audio, PDF, texte, dans une fenêtre modale (.file-preview).
  *  - Protocole (DataConnection `raw`) : messages texte JSON (list par lots, accept, file, end, done) + morceaux binaires (ArrayBuffer).
  *    Contrôle de flux sur `bufferedAmount` du canal (évite de saturer la mémoire de l'expéditeur).
@@ -169,7 +170,6 @@ async function startSharing() {
     if (!peer) throw { type: 'unavailable-id', message: 'aucun code libre' };
     if (!s) { peer.destroy(); return; }
     s.peer = peer;
-    s.folderMode = q('[data-folder-mode]').value === 'files' ? 'files' : 'zip';
     s.refused = 0;
     peer.on('connection', onReceiverConnect);
     peer.on('disconnected', () => { if (s?.peer === peer && s.sendState === 'sharing') { try { peer.reconnect(); } catch { /* ignoré */ } } });
@@ -210,7 +210,7 @@ function onReceiverConnect(conn) {
     renderReceivers();
     return;
   }
-  const r = { id: conn.peer, conn, sent: 0, total: totalSize(s.files), state: 'waiting', rate: 0, lastSent: 0, lastT: 0 };
+  const r = { id: conn.peer, conn, sent: 0, recv: 0, recvFiles: 0, saved: 0, nFiles: s.files.length, total: totalSize(s.files), state: 'waiting', rate: 0, lastRecv: 0, lastT: 0 };
   s.receivers.set(conn.peer, r);
   const drop = () => {
     if (!s?.receivers.has(conn.peer)) return;
@@ -223,7 +223,7 @@ function onReceiverConnect(conn) {
     if (!s || s.sendState !== 'sharing') { conn.close(); return; }
     const meta = s.files.map((f) => ({ name: pathOf(f), size: f.size, type: f.type }));
     for (let i = 0; i < meta.length; i += LIST_BATCH) {
-      sendJson(conn, { t: 'list', files: meta.slice(i, i + LIST_BATCH), more: i + LIST_BATCH < meta.length, folderMode: s.folderMode });
+      sendJson(conn, { t: 'list', files: meta.slice(i, i + LIST_BATCH), more: i + LIST_BATCH < meta.length });
     }
     renderReceivers();
   });
@@ -231,7 +231,9 @@ function onReceiverConnect(conn) {
     if (typeof d !== 'string') return;
     const m = parseJson(d);
     if (m?.t === 'accept' && r.state === 'waiting') sendAll(r);
-    else if (m?.t === 'done') { r.state = 'done'; renderReceivers(); }
+    else if (m?.t === 'progress') { r.recv = Math.min(r.total, Math.max(r.recv, Number(m.got) || 0)); r.recvFiles = Math.min(r.nFiles, Number(m.files) || 0); renderReceivers(); }
+    else if (m?.t === 'saved') { r.saved = Math.min(r.nFiles, Number(m.n) || 0); renderReceivers(); }
+    else if (m?.t === 'done') { r.state = 'done'; r.recv = r.total; r.recvFiles = r.nFiles; renderReceivers(); }
   });
   conn.on('close', drop);
   conn.on('error', drop);
@@ -324,7 +326,6 @@ function onIncoming(d) {
       return;
     }
     if (m.t === 'list' && s.recvState === 'connecting') {
-      if (m.folderMode === 'files' || m.folderMode === 'zip') s.recvFolderMode = m.folderMode;
       for (const f of (Array.isArray(m.files) ? m.files : [])) {
         s.pending.push({ ...splitPath(f?.name), size: Math.max(0, Number(f?.size) || 0), type: String(f?.type || ''), parts: [], got: 0, url: '', blob: null });
       }
@@ -346,22 +347,39 @@ function onIncoming(d) {
         f.ok = blob.size === f.size;
       }
       s.cur = null;
+      reportProgress(true);
       if (s.incoming.every((x) => x.url)) finishReceive();
       else scheduleRender();
     }
     return;
   }
   if (s.recvState !== 'receiving' || !s.cur) return;
-  const add = (buf) => { if (!s?.cur) return; s.cur.parts.push(buf); s.cur.got += buf.byteLength; s.recvGot += buf.byteLength; scheduleRender(); };
+  const add = (buf) => { if (!s?.cur) return; s.cur.parts.push(buf); s.cur.got += buf.byteLength; s.recvGot += buf.byteLength; scheduleRender(); reportProgress(); };
   if (d instanceof ArrayBuffer) add(d);
   else if (ArrayBuffer.isView(d)) add(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
-  else if (d instanceof Blob) { s.cur.parts.push(d); s.cur.got += d.size; s.recvGot += d.size; scheduleRender(); }
+  else if (d instanceof Blob) { s.cur.parts.push(d); s.cur.got += d.size; s.recvGot += d.size; scheduleRender(); reportProgress(); }
+}
+
+/** Remonte à l'expéditeur ce qui est réellement reçu (au plus ~2 fois par seconde, sauf `force`). */
+function reportProgress(force) {
+  const t = performance.now();
+  if (!force && t - s.lastReport < 500) return;
+  s.lastReport = t;
+  sendJson(s.rconn, { t: 'progress', got: s.recvGot, files: s.incoming.filter((f) => f.url).length });
+}
+
+/** Remonte le nombre de fichiers enregistrés par le destinataire. */
+function markSaved(files) {
+  if (!s) return;
+  files.forEach((f) => s.saved.add(f));
+  sendJson(s.rconn, { t: 'saved', n: s.saved.size });
 }
 
 function accept() {
   if (!s || s.recvState !== 'offered' || !s.rconn) return;
   s.recvState = 'receiving';
-  s.recvGot = 0; s.lastGot = 0; s.lastT = performance.now(); s.rate = 0;
+  s.recvGot = 0; s.lastGot = 0; s.lastT = performance.now(); s.rate = 0; s.lastReport = 0;
+  s.saved.clear();
   sendJson(s.rconn, { t: 'accept' });
   updateControls(); renderIncoming();
   ui.setStatus('Réception en cours… Gardez cet onglet ouvert.');
@@ -371,9 +389,7 @@ function finishReceive() {
   s.recvState = 'done';
   sendJson(s.rconn, { t: 'done' });
   renderIncoming(); updateControls();
-  // Libère la connexion une fois l'accusé « done » parti (sauf si une nouvelle connexion a commencé entre-temps).
-  const peer = s.rpeer, st = s;
-  setTimeout(() => { if (s === st && s.rpeer === peer) closeReceive(true); }, 1500);
+  // Connexion gardée ouverte : l'expéditeur y reçoit les enregistrements (`saved`).
   const bad = s.incoming.filter((f) => !f.ok).length;
   ui.setStatus(bad ? `${bad} fichier(s) incomplet(s) : relancez le transfert.` : `Transfert terminé : ${s.incoming.length} fichier(s) à enregistrer.`, bad ? 'error' : 'success');
 }
@@ -388,18 +404,14 @@ function saveFile(i) {
   if (!f?.url) return;
   const a = Object.assign(document.createElement('a'), { href: f.url, download: f.name });
   document.body.append(a); a.click(); a.remove();
+  markSaved([f]);
 }
 
-/**
- * Tout enregistrer, selon le format choisi par l'expéditeur pour les dossiers :
- * « zip » → archive avec l'arborescence ; « files » (ou aucun dossier) → téléchargements successifs, à plat.
- */
+/** Tout enregistrer en fichiers individuels (téléchargements successifs, à plat). */
 async function saveAll() {
   if (!s) return;
   const st = s;
-  const ready = st.incoming.filter((f) => f.blob);
   try {
-    if (ready.some((f) => f.dir) && st.recvFolderMode === 'zip') { await saveZip(ready); return; }
     for (let i = 0; i < st.incoming.length; i++) {
       if (s !== st) return;
       if (!st.incoming[i].blob) continue;
@@ -436,6 +448,7 @@ async function saveToFolder(files) {
     await w.close();
     n += 1;
   }
+  markSaved(files);
   if (s === st) ui.setStatus(`${n} fichier(s) enregistré(s) dans « ${root.name} », arborescence conservée.`, 'success');
 }
 
@@ -451,6 +464,7 @@ async function saveZip(files) {
   const tops = new Set(files.map((f) => f.dir.split('/')[0]));
   const top = tops.size === 1 ? [...tops][0] : '';
   ui.download(blob, `${top || 'transfert'}.zip`, 'application/zip');
+  markSaved(files);
 }
 
 /* ==========================================================================
@@ -534,7 +548,7 @@ function closeReceive(keepFiles) {
 function clearIncoming() {
   if (!s) return;
   s.incoming.forEach((f) => { if (f.url) URL.revokeObjectURL(f.url); f.parts = []; f.blob = null; });
-  s.incoming = []; s.pending = []; s.recvFolderMode = 'zip';
+  s.incoming = []; s.pending = []; s.saved.clear();
   s.recvTotal = 0; s.recvGot = 0;
   renderIncoming();
 }
@@ -562,7 +576,15 @@ function renderSendFiles() {
   icons();
 }
 
-const RECEIVER_LABEL = { waiting: 'Connecté · en attente d\'acceptation', sending: 'Envoi en cours', sent: 'Envoyé · finalisation', done: 'Reçu', closed: 'Déconnecté' };
+/** Ligne d'état d'un destinataire : réception réelle (rapportée par lui) puis enregistrement. */
+function receiverDetail(r, pct) {
+  if (r.state === 'waiting') return 'Connecté · en attente d\'acceptation';
+  const got = `${Math.floor(pct)} % reçu · ${formatBytes(r.recv)} / ${formatBytes(r.total)} · ${r.recvFiles}/${r.nFiles} fichier(s)`;
+  const saved = r.saved ? ` · enregistré : ${r.saved >= r.nFiles ? 'tout' : `${r.saved}/${r.nFiles} fichier(s)`}` : '';
+  if (r.state === 'done') return `Tout reçu (${r.nFiles} fichier(s) · ${formatBytes(r.total)})${saved || ' · rien enregistré pour l\'instant'}`;
+  if (r.state === 'closed') return `Déconnecté · ${got}${saved}`;
+  return `${r.state === 'sent' ? 'Envoi terminé · ' : ''}${got}${r.state === 'sending' || r.state === 'sent' ? ` · ${formatRate(r.rate)}` : ''}${saved}`;
+}
 
 function renderReceivers() {
   const box = q('[data-receivers]');
@@ -570,13 +592,12 @@ function renderReceivers() {
   const now = performance.now();
   const rows = [...s.receivers.values()];
   for (const r of rows) {
-    if (r.state === 'sending' && now - r.lastT >= 900) { r.rate = ((r.sent - r.lastSent) * 1000) / (now - r.lastT); r.lastSent = r.sent; r.lastT = now; }
+    if ((r.state === 'sending' || r.state === 'sent') && now - r.lastT >= 900) { r.rate = ((r.recv - r.lastRecv) * 1000) / (now - r.lastT); r.lastRecv = r.recv; r.lastT = now; }
   }
   box.innerHTML = rows.length
     ? rows.map((r, n) => {
-      const pct = r.total ? (r.sent / r.total) * 100 : 100;
-      const detail = r.state === 'sending' ? ` · ${Math.floor(pct)} % · ${formatBytes(r.sent)} / ${formatBytes(r.total)} · ${formatRate(r.rate)}` : '';
-      return `<article class="data-tools__part ftx-file"><div><strong>Destinataire ${n + 1}</strong><span>${RECEIVER_LABEL[r.state] || ''}${detail}</span></div>${progress(r.state === 'done' ? 100 : pct)}</article>`;
+      const pct = r.total ? (r.recv / r.total) * 100 : 100;
+      return `<article class="data-tools__part ftx-file"><div><strong>Destinataire ${n + 1}</strong><span>${receiverDetail(r, pct)}</span></div>${progress(r.state === 'done' ? 100 : pct)}</article>`;
     }).join('')
     : (s.sendState === 'sharing' ? '<p class="security-tools__hint">En attente d\'un destinataire…</p>' : '');
   const lim = q('[data-recv-limit]');
@@ -616,11 +637,6 @@ function updateControls() {
   const sharing = ss === 'sharing';
   s.zone.setDisabled(!s.ready || ss !== 'idle');
   q('[data-action="pick-folder"]').disabled = !s.ready || ss !== 'idle';
-  const mode = q('[data-folder-mode]');
-  const hasTree = s.files.some((f) => splitPath(pathOf(f)).dir);
-  mode.disabled = !s.ready || ss !== 'idle' || !hasTree;
-  mode.title = ss !== 'idle' ? 'Réglable avant de créer le code : arrêtez le partage pour le changer.' : !hasTree ? 'Ajoutez un dossier pour choisir son format de réception.' : '';
-  mode.closest('label').title = mode.title;
   q('[data-max-recv]').disabled = !s.ready;
   q('[data-share]').hidden = !sharing;
   const start = q('[data-action="start"]');
@@ -638,16 +654,13 @@ function updateControls() {
   const ready = s.incoming.filter((f) => f.blob);
   const tree = ready.some((f) => f.dir);
   const picker = typeof window.showDirectoryPicker === 'function';
-  const zipMode = tree && s.recvFolderMode === 'zip';
-  const saveAllBtn = q('[data-action="save-all"]');
-  saveAllBtn.hidden = rs !== 'done' || (!tree && ready.length < 2);
-  saveAllBtn.lastChild.textContent = zipMode ? ' Télécharger le dossier en ZIP' : tree ? ' Tout enregistrer (fichiers individuels)' : ' Tout enregistrer';
-  saveAllBtn.title = zipMode ? 'Format choisi par l\'expéditeur : une archive ZIP qui garde l\'arborescence.'
-    : tree ? 'Format choisi par l\'expéditeur : chaque fichier est téléchargé séparément, sans les dossiers.' : '';
-  // ZIP de fichiers sans dossier : proposé en plus dès 2 fichiers.
-  q('[data-action="zip"]').hidden = rs !== 'done' || tree || ready.length < 2;
-  // Chrome / Edge : écrire directement l'arborescence dans un dossier, en complément du ZIP.
-  q('[data-action="save-folder"]').hidden = rs !== 'done' || !zipMode || !picker;
+  const done = rs === 'done';
+  // Le destinataire choisit : ZIP (arborescence si dossiers), dossier (Chrome / Edge), ou fichiers un par un.
+  q('[data-action="save-all"]').hidden = !done || ready.length < 2;
+  const zipBtn = q('[data-action="zip"]');
+  zipBtn.hidden = !done || (!tree && ready.length < 2);
+  zipBtn.lastChild.textContent = tree ? ' Télécharger en ZIP (arborescence)' : ' Télécharger en ZIP';
+  q('[data-action="save-folder"]').hidden = !done || !tree || !picker;
 }
 
 /* ==========================================================================
@@ -667,12 +680,6 @@ const CONTENT = `
       <div class="security-tools__controls">
         <label class="security-tools__field">Nombre de destinataires
           <input type="number" data-max-recv min="1" max="50" step="1" value="1" inputmode="numeric">
-        </label>
-        <label class="security-tools__field">Dossiers à la réception
-          <select data-folder-mode>
-            <option value="zip" selected title="Une archive ZIP qui garde l'arborescence des dossiers.">ZIP (arborescence)</option>
-            <option value="files">Fichiers individuels</option>
-          </select>
         </label>
       </div>
       <p class="security-tools__hint">Le nombre de destinataires compte toutes les personnes servies pendant le partage, même celles qui ont fini : au-delà, les connexions sont refusées. Modifiable pendant le partage.</p>
@@ -703,8 +710,8 @@ const CONTENT = `
       </div>
       <div class="security-tools__actions">
         <button class="btn-primary" type="button" data-action="accept" hidden><i data-lucide="download"></i> Recevoir</button>
-        <button class="btn-secondary" type="button" data-action="save-all" hidden><i data-lucide="download"></i><span> Tout enregistrer</span></button>
-        <button class="btn-secondary" type="button" data-action="zip" hidden><i data-lucide="file-archive"></i> Télécharger en ZIP</button>
+        <button class="btn-secondary" type="button" data-action="save-all" hidden><i data-lucide="download"></i><span> Tout enregistrer (fichiers séparés)</span></button>
+        <button class="btn-secondary" type="button" data-action="zip" hidden><i data-lucide="file-archive"></i><span> Télécharger en ZIP</span></button>
         <button class="btn-secondary" type="button" data-action="save-folder" hidden title="Recrée l'arborescence dans un dossier de votre choix."><i data-lucide="folder-down"></i> Enregistrer dans un dossier</button>
         <button class="btn-secondary" type="button" data-action="cancel" hidden><i data-lucide="x"></i> Annuler</button>
       </div>
@@ -736,7 +743,7 @@ export function mount(container, ctx) {
     files: [], sendState: 'idle', peer: null, code: '', link: '', receivers: new Map(),
     recvState: 'idle', rpeer: null, rconn: null, incoming: [], pending: [], cur: null,
     previewUrl: '', previewToken: 0,
-    folderMode: 'zip', recvFolderMode: 'zip', refused: 0,
+    refused: 0, saved: new Set(), lastReport: 0,
     recvTotal: 0, recvGot: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
     zone: null,
   };
