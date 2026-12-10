@@ -103,8 +103,15 @@ export function initCategoryScrollBg(container, fixedCategory = null) {
     // qui traverse CATEGORY_BG_LINE (entre le haut et le bas de sa section).
     const trigger = ScrollTrigger.create({
       trigger: section,
-      start: `top ${CATEGORY_BG_LINE}`,
-      end: `bottom ${CATEGORY_BG_LINE}`,
+      // Dernière section : sa ligne peut dépasser le scroll max (section courte) ; départ ramené
+      // juste avant le bas de page pour qu'elle s'active quand même.
+      start: index === sections.length - 1
+        ? () => Math.min(
+          section.getBoundingClientRect().top + window.scrollY - window.innerHeight * parseFloat(CATEGORY_BG_LINE) / 100,
+          ScrollTrigger.maxScroll(window) - 2,
+        )
+        : `top ${CATEGORY_BG_LINE}`,
+      end: index === sections.length - 1 ? 'max' : `bottom ${CATEGORY_BG_LINE}`,
       onEnter: activate,
       onEnterBack: activate,
       // Remontée au-dessus du haut de la section : retour à la catégorie précédente (même si la
