@@ -214,6 +214,37 @@ function animateGroups(groups) {
   return timeline;
 }
 
+let cardRevealTriggers = [];
+
+/**
+ * Apparition des cartes au fil du scroll (par lots) : seules les cartes visibles s'animent,
+ * au lieu d'un décalage global sur tout le catalogue.
+ */
+function revealCards(container) {
+  cardRevealTriggers.forEach((trigger) => trigger.kill());
+  cardRevealTriggers = [];
+  const cards = [...(container?.querySelectorAll('.tool-card') ?? [])];
+  if (!cards.length) return;
+  gsap.killTweensOf(cards);
+  gsap.set(cards, { clearProps: 'transform,opacity,visibility' });
+  if (prefersReducedMotion()) return;
+  gsap.set(cards, { autoAlpha: 0, y: 22, scale: 0.98 });
+  cardRevealTriggers = ScrollTrigger.batch(cards, {
+    start: 'top 94%',
+    once: true,
+    onEnter: (batch) => gsap.to(batch, {
+      autoAlpha: 1,
+      y: 0,
+      scale: 1,
+      duration: 0.5,
+      stagger: 0.045,
+      ease: 'power3.out',
+      overwrite: 'auto',
+      clearProps: 'transform,opacity,visibility',
+    }),
+  });
+}
+
 export function animateHeroAndGrid(container) {
   if (!container) return;
   animateGroups([
@@ -224,12 +255,13 @@ export function animateHeroAndGrid(container) {
       stagger: 0.08,
     },
     {
-      elements: [...container.querySelectorAll('.tool-card')],
-      y: 18,
-      duration: 0.42,
-      stagger: 0.03,
+      elements: [...container.querySelectorAll('.cat-tile')],
+      y: 14,
+      duration: 0.4,
+      stagger: 0.025,
     },
   ]);
+  revealCards(container);
 }
 
 export function animateWorkspaceEnter(workspaceEl) {
@@ -261,11 +293,6 @@ export function animateHomeEnter(homeEl) {
       y: 16,
       duration: 0.35,
     },
-    {
-      elements: [...homeEl.querySelectorAll('.tool-card')],
-      y: 18,
-      duration: 0.42,
-      stagger: 0.03,
-    },
   ]);
+  revealCards(homeEl);
 }
