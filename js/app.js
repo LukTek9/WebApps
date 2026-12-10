@@ -34,6 +34,8 @@ const els = {
   empty: $('tools-empty'),
   reset: $('tools-reset'),
   tiles: $('cat-tiles'),
+  featured: $('featured'),
+  featuredGrid: $('featured-grid'),
   random: $('hero-random'),
   toTop: $('to-top'),
   scrollBg: $('scroll-bg'),
@@ -124,6 +126,24 @@ function renderCategoryTiles() {
     tile.append(icon, label, count);
     tile.addEventListener('click', () => navigate(`#cat-${cat.id}`));
     return tile;
+  }));
+}
+
+/* ---------- Outils phares (accueil « Tout ») : outils marqués `featured` dans la config ---------- */
+function renderFeatured() {
+  const list = tools.filter((tool) => tool.featured).sort((a, b) => a.featured - b.featured);
+  els.featuredGrid.replaceChildren(...list.map((tool) => {
+    const card = createToolCard(tool);
+    card.classList.add('tool-card--featured');
+    const badge = document.createElement('span');
+    badge.className = 'tool-card__badge';
+    badge.innerHTML = '<i data-lucide="star" aria-hidden="true"></i>Phare';
+    const cat = document.createElement('span');
+    cat.className = 'tool-card__cat';
+    cat.textContent = categories.find((c) => c.id === tool.category)?.label ?? '';
+    card.prepend(badge);
+    card.querySelector('.tool-card__title').before(cat);
+    return card;
   }));
 }
 
@@ -373,6 +393,7 @@ function renderGrid() {
   els.empty.hidden = visible.length > 0;
   els.grid.hidden = visible.length === 0;
   els.tiles.hidden = state.category !== 'all' || Boolean(q);
+  els.featured.hidden = els.tiles.hidden || !els.featuredGrid.childElementCount;
   refreshIcons();
   animateHeroAndGrid(els.home);
   syncCategoryBg(showAll);
@@ -656,6 +677,7 @@ els.reset.addEventListener('click', () => {
   els.searchInput.focus();
 });
 renderCategoryTiles();
+renderFeatured();
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   const isTyping = target instanceof HTMLElement

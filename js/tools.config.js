@@ -23,7 +23,7 @@ export const categories = [
   { id: 'calc', label: 'Calculs & Conversions', icon: 'calculator', color: 'var(--cat-calc)' },
 ];
 
-/** Outils disponibles. `module` = import dynamique (lazy loading). */
+/** Outils disponibles. `module` = import dynamique (lazy loading). `featured: n` = carte « Outils phares » (rang n). */
 export const tools = [
   {
     id: 'image-converter',
@@ -35,6 +35,7 @@ export const tools = [
   },
   {
     id: 'background-remover',
+    featured: 5, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Suppresseur d'arrière-plan",
     category: 'image',
     icon: 'eraser',
@@ -68,6 +69,7 @@ export const tools = [
   },
   {
     id: 'file-transfer',
+    featured: 1, // « Outils phares » de l'accueil (ordre d'affichage)
     name: 'Transfert de fichiers par code',
     category: 'data',
     icon: 'send',
@@ -156,6 +158,7 @@ export const tools = [
   },
   {
     id: 'pdf-merger',
+    featured: 6, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Fusionneur de PDF",
     category: 'pdf',
     icon: 'files',
@@ -348,6 +351,7 @@ export const tools = [
   },
   {
     id: 'video-converter',
+    featured: 7, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Convertisseur Vidéo local",
     category: 'video',
     icon: 'film',
@@ -420,6 +424,7 @@ export const tools = [
   },
   {
     id: 'screen-webcam-recorder',
+    featured: 4, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Enregistreur Écran & Webcam",
     category: 'video',
     icon: 'monitor-dot',
@@ -428,6 +433,7 @@ export const tools = [
   },
   {
     id: 'live-stream-share',
+    featured: 3, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Diffusion en direct par code",
     category: 'video',
     icon: 'cast',
@@ -436,6 +442,7 @@ export const tools = [
   },
   {
     id: 'meeting-room',
+    featured: 2, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Réunion par code",
     category: 'video',
     icon: 'users',
