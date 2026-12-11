@@ -81,8 +81,10 @@ const TEMPLATE = `
   <div class="text-tools__summary" data-counts></div>
   <div class="text-tools__toolbar">
     <button class="btn-primary" type="button" data-action="copy">Copier le texte corrigé</button>
+    <button class="btn-secondary" type="button" data-action="fix-all">Tout corriger</button>
     <button class="btn-secondary" type="button" data-action="fix-spelling">Corriger les fautes</button>
     <button class="btn-secondary" type="button" data-action="fix-typo">Corriger toute la typographie</button>
+    <button class="btn-secondary" type="button" data-action="fix-style">Corriger le style</button>
     <button class="btn-secondary" type="button" data-action="undo" hidden>Annuler</button>
   </div>
   <div class="text-check__layout">
@@ -100,6 +102,8 @@ const WEAK = {
   fr: { remove: ['très', 'vraiment', 'carrément', 'totalement', 'absolument', 'littéralement', 'en fait', 'du coup', 'juste'], vague: ['chose', 'choses', 'truc', 'trucs', 'il y a', 'quelque chose', 'en quelque sorte', 'plutôt', 'assez'] },
   en: { remove: ['very', 'really', 'actually', 'basically', 'literally', 'totally', 'just', 'quite'], vague: ['thing', 'things', 'stuff', 'somewhat', 'kind of', 'sort of', 'a lot'] },
 };
+// Mots faibles retirés automatiquement par « Corriger le style » (les autres restent des propositions)
+const AUTO_REMOVE = { fr: ['très', 'vraiment', 'carrément', 'totalement', 'absolument', 'littéralement', 'en fait', 'du coup'], en: ['very', 'really', 'actually', 'basically', 'literally', 'totally'] };
 const NNBSP = ' ', NBSP = ' ';
 
 const matchCase = (model, word) => (model[0] && model[0] === model[0].toUpperCase() && model[0] !== model[0].toLowerCase() ? word.charAt(0).toUpperCase() + word.slice(1) : word);
@@ -124,6 +128,7 @@ function punctuationRules(text, lang) {
     });
     add(/([^\s  ])( ?)(»)/gu, (m) => issue('punctuation', 'nbsp', m.index + m[1].length, m.index + m[0].length, 'Espace insécable attendue avant « » ».', [NBSP + '»'], '»'));
     add(/(«)( ?)(?=[^\s  ])/gu, (m) => issue('punctuation', 'nbsp', m.index, m.index + m[0].length, 'Espace insécable attendue après « « ».', ['«' + NBSP], '«'));
+    add(/"([^"\n]+)"/g, (m) => issue('punctuation', 'quotes', m.index, m.index + m[0].length, 'Guillemets français attendus : « … ».', [`«${NBSP}${m[1].trim()}${NBSP}»`], '""'));
     add(/(?<!\.)\.{3}(?!\.)/g, (m) => issue('punctuation', 'ellipsis', m.index, m.index + 3, 'Points de suspension : utilisez le caractère « … ».', ['…'], '...'));
     add(/([!?])(?=\p{L})/gu, (m) => issue('punctuation', 'space-after', m.index, m.index + 1, `Espace manquante après « ${m[1]} ».`, [`${m[1]} `], m[1]));
   } else {
@@ -182,23 +187,59 @@ function grammarRules(text, lang, tokens) {
   return out;
 }
 
+/** Coupe proposée pour une phrase longue : « ; » ou « , mais » = coupe nette (appliquée par « Corriger le style ») ; « , et » = proposition seulement. */
+function splitProposal(text, s, fr) {
+  const cuts = [
+    [/;\s+(\p{L})/gu, true, (m) => `. ${m[1].toUpperCase()}`],
+    [fr ? /,\s+(mais|cependant|pourtant|toutefois)\s/giu : /,\s+(but|however)\s/giu, true, (m) => `. ${m[1][0].toUpperCase()}${m[1].slice(1)} `],
+    [fr ? /,\s+et\s+(\p{L})/gu : /,\s+and\s+(\p{L})/gu, false, (m) => `. ${m[1].toUpperCase()}`],
+  ];
+  const body = text.slice(s.start, s.end);
+  let best = null;
+  for (const [re, sure, replace] of cuts) {
+    for (const m of body.matchAll(re)) {
+      const left = wordTokens(body.slice(0, m.index)).length, right = s.words - left;
+      if (left < 4 || right < 4) continue;
+      const score = (sure ? 0 : 1000) + Math.abs(left - right);
+      if (!best || score < best.score) best = { score, sure, start: s.start + m.index, end: s.start + m.index + m[0].length, replacement: replace(m) };
+    }
+  }
+  return best;
+}
+
 function styleRules(text, lang, tokens) {
   const out = [];
   const fr = lang === 'fr';
+  let doncCount = 0;
   for (const s of sentences(text)) {
-    if (s.words > LONG[lang]) out.push(issue('style', 'long', s.start, s.end, fr ? `Phrase longue (${s.words} mots) : envisagez de la couper.` : `Long sentence (${s.words} words): consider splitting it.`, [], s.text.slice(0, 40)));
+    if (s.words > LONG[lang]) {
+      out.push(issue('style', 'long', s.start, s.end, fr ? `Phrase longue (${s.words} mots) : envisagez de la couper.` : `Long sentence (${s.words} words): consider splitting it.`, [], s.text.slice(0, 40)));
+      const cut = splitProposal(text, s, fr);
+      if (cut) out.push({ ...issue('style', 'split', cut.start, cut.end, fr ? `Phrase longue : la couper ici${cut.sure ? '' : ' (vérifiez que la suite reste une phrase complète)'}.` : `Long sentence: split it here${cut.sure ? '' : ' (check the rest still reads as a sentence)'}.`, [cut.replacement], s.text.slice(0, 40)), labels: [fr ? 'Couper ici' : 'Split here'], auto: cut.sure });
+    }
+    // « Donc » (« So ») en tête de phrase : retiré à partir de la 2ᵉ occurrence
+    const m = s.text.match(fr ? /^(donc)(,?\s+)(\p{L})/iu : /^(so)(,?\s+)(\p{L})/iu);
+    if (m && ++doncCount > 1) out.push({ ...issue('style', 'donc', s.start, s.start + m[0].length, fr ? '« Donc » en début de phrase revient souvent.' : '“So” keeps starting sentences.', [m[3].toUpperCase()], m[1]), labels: [fr ? 'Supprimer' : 'Remove'], auto: true });
   }
   const weak = WEAK[lang];
-  for (const [list, removable] of [[weak.remove, true], [weak.vague, false]]) {
-    for (const phrase of list) {
-      const re = new RegExp(`(?<![\\p{L}'’-])${phrase}(?![\\p{L}'’-])( ?)`, 'giu');
-      for (const m of text.matchAll(re)) {
-        const end = m.index + m[0].length - m[1].length;
-        out.push(issue('style', removable ? 'weak' : 'vague', m.index, end,
-          removable ? (fr ? `« ${m[0].trim()} » affaiblit souvent la phrase.` : `“${m[0].trim()}” often weakens the sentence.`) : (fr ? `Formulation vague : « ${m[0].trim()} ». Soyez plus précis.` : `Vague wording: “${m[0].trim()}”. Be more specific.`),
-          removable ? [''] : [], phrase));
-        if (removable && m[1]) out[out.length - 1].removeEnd = m.index + m[0].length;
-      }
+  const autoRemove = new Set(AUTO_REMOVE[lang]);
+  for (const phrase of weak.remove) {
+    for (const m of text.matchAll(new RegExp(`(?<![\\p{L}'’-])${phrase}(?![\\p{L}'’-])`, 'giu'))) {
+      const s = m.index, e = s + m[0].length;
+      const before = text.slice(Math.max(0, s - 3), s), after = text.slice(e, e + 4);
+      // Suppression sans casser la phrase : en tête (majuscule reportée sur le mot suivant), en incise « , x, », ou suivi d'un autre mot
+      let fix = null;
+      const head = after.match(/^,?\s+(\p{L})/u);
+      if ((s === 0 || /(?:[.!?…]\s+|\n\s*)$/.test(before)) && head) fix = { start: s, end: e + head[0].length, rep: head[1].toUpperCase() };
+      else if (/,\s*$/.test(before) && /^\s*,/.test(after)) fix = { start: s - before.match(/,\s*$/)[0].length, end: e + after.match(/^\s*,/)[0].length, rep: '' };
+      else if (/^ \p{L}/u.test(after)) fix = { start: s, end: e + 1, rep: '' };
+      const msg = fr ? `« ${m[0]} » affaiblit souvent la phrase.` : `“${m[0]}” often weakens the sentence.`;
+      out.push({ ...issue('style', 'weak', fix ? fix.start : s, fix ? fix.end : e, msg, fix ? [fix.rep] : [], phrase), labels: [fr ? 'Supprimer' : 'Remove'], auto: !!fix && autoRemove.has(phrase) });
+    }
+  }
+  for (const phrase of weak.vague) {
+    for (const m of text.matchAll(new RegExp(`(?<![\\p{L}'’-])${phrase}(?![\\p{L}'’-])`, 'giu'))) {
+      out.push(issue('style', 'vague', m.index, m.index + m[0].length, fr ? `Formulation vague : « ${m[0]} ». Soyez plus précis.` : `Vague wording: “${m[0]}”. Be more specific.`, [], phrase));
     }
   }
   // Répétitions proches (mot plein répété à moins de 20 mots)
@@ -294,7 +335,7 @@ function render() {
   const shown = issues.slice(0, 200);
   state.list.innerHTML = shown.length ? shown.map((it, i) => {
     const excerpt = text.slice(it.start, it.end).replace(/ | /g, '·');
-    const buttons = it.suggestions.map((s, j) => `<button class="btn-secondary text-tools__small-button" type="button" data-apply="${i}" data-sugg="${j}">${s === '' ? 'Supprimer' : escapeHtml(s.replace(/ | /g, '·'))}</button>`).join('');
+    const buttons = it.suggestions.map((s, j) => `<button class="btn-secondary text-tools__small-button" type="button" data-apply="${i}" data-sugg="${j}">${escapeHtml(it.labels?.[j] ?? (s === '' ? 'Supprimer' : s.replace(/ | /g, '·')))}</button>`).join('');
     return `<li class="text-check__issue is-${it.type}" data-card="${i}" tabindex="-1">
       <div class="text-check__issue-head"><span>${TYPES[it.type]}</span>${it.rule === 'long' ? '' : `<code>${escapeHtml(excerpt.length > 40 ? `${excerpt.slice(0, 40)}…` : excerpt)}</code>`}</div>
       <p>${escapeHtml(it.message)}</p>
@@ -346,8 +387,7 @@ function applySuggestion(index, suggIndex) {
   const it = state.issues[index];
   const text = state.text.value;
   if (!it) return;
-  const end = it.suggestions[suggIndex] === '' && it.removeEnd ? it.removeEnd : it.end;
-  state.text.setRangeText(it.suggestions[suggIndex], it.start, end, 'end');
+  state.text.setRangeText(it.suggestions[suggIndex], it.start, it.end, 'end');
   analyze();
   if (state.text.value === text) return;
   state.status.textContent = 'Correction appliquée.';
@@ -375,8 +415,7 @@ function applyBatch(pick) {
     let text = state.text.value;
     for (const it of [...fixes].sort((a, b) => b.start - a.start)) {
       if (it.end > reach) continue;
-      const end = it.suggestions[0] === '' && it.removeEnd ? it.removeEnd : it.end;
-      text = text.slice(0, it.start) + it.suggestions[0] + text.slice(end);
+      text = text.slice(0, it.start) + it.suggestions[0] + text.slice(it.end);
       reach = it.start; n++;
     }
     state.text.value = text;
@@ -387,7 +426,7 @@ function applyBatch(pick) {
 }
 
 function fixTypography() {
-  const n = applyBatch((it) => it.type === 'punctuation' && it.suggestions.length === 1);
+  const n = applyBatch(isSureTypo);
   state.status.textContent = n ? `${n} correction${n > 1 ? 's' : ''} typographique${n > 1 ? 's' : ''} appliquée${n > 1 ? 's' : ''}.` : 'Aucune correction typographique à appliquer.';
 }
 
@@ -413,6 +452,21 @@ function fixMistakes() {
 function resetUndo() {
   state.undo = undefined;
   state.root.querySelector('[data-action="undo"]').hidden = true;
+}
+
+const isSureTypo = (it) => it.type === 'punctuation' && it.suggestions.length === 1;
+const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+
+function fixAll() {
+  const n = applyBatch((it) => isSureFix(it) || isSureTypo(it));
+  const left = state.issues.filter((it) => it.type !== 'style').length;
+  state.status.textContent = `${plural(n, 'corrigée')}, ${plural(left, 'laissée')} à vérifier.${state.ready ? '' : ' Orthographe non vérifiée : dictionnaire indisponible.'}`;
+}
+
+function fixStyle() {
+  const n = applyBatch((it) => it.type === 'style' && it.auto && it.suggestions.length === 1);
+  const left = state.issues.filter((it) => it.type === 'style').length;
+  state.status.textContent = `${plural(n, 'amélioration')} de style appliquée${n > 1 ? 's' : ''}, ${plural(left, 'suggestion')} à examiner (répétitions, phrases longues, formulations vagues).`;
 }
 
 function undo() {
@@ -462,6 +516,8 @@ export function mount(container) {
     else if (t.dataset.action === 'fix-typo') fixTypography();
     else if (t.dataset.action === 'fix-spelling') fixMistakes();
     else if (t.dataset.action === 'undo') undo();
+    else if (t.dataset.action === 'fix-all') fixAll();
+    else if (t.dataset.action === 'fix-style') fixStyle();
     else if (t.dataset.action === 'copy') {
       state.status.textContent = (await copyToClipboard(state.text.value)) ? 'Texte corrigé copié.' : 'Copie impossible dans ce navigateur.';
     }
