@@ -27,7 +27,7 @@ const FORMATS = {
 const FFMPEG_VERSION = '0.12.10';
 const FFMPEG_CORE_VERSION = '0.12.6';
 const FFMPEG_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@${FFMPEG_VERSION}/dist/umd`;
-const FFMPEG_CORE_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/umd`;
+const FFMPEG_CORE_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/esm`; // esm : le Worker FFmpeg (type module) ne peut pas utiliser importScripts, il importe le cœur via import()
 const FFMPEG_WORKER_FILE = '814.ffmpeg.js';
 
 /* ---------- État du module (null quand démonté) ---------- */
@@ -306,7 +306,9 @@ async function cdnBlobUrl(url, mime, signal, bag, onProgress) {
 function ffmpegArgs(inName, outName, fmt, kbps, rate) {
   const a = ['-i', inName, '-vn', '-map_metadata', '0'];
   if (fmt.codec) a.push('-c:a', fmt.codec);
-  if (fmt.lossy) a.push('-b:a', `${kbps}k`);
+  // OGG : libvorbis refuse un débit trop haut pour la fréquence/les canaux (ex. mono 22 kHz → « Aborted() ») : mode qualité
+  if (fmt.ext === 'ogg') a.push('-q:a', String({ 128: 4, 192: 6, 256: 7, 320: 8 }[kbps] ?? 5));
+  else if (fmt.lossy) a.push('-b:a', `${kbps}k`);
   if (rate) a.push('-ar', String(rate));
   a.push(outName);
   return a;
