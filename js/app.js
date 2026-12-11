@@ -604,8 +604,21 @@ bindMiddleClickNewTab(els.catBack);
 // Entrée : ouvre le premier résultat de la recherche.
 els.search.addEventListener('submit', (event) => {
   event.preventDefault();
-  if (state.query.trim()) els.grid.querySelector('.tool-card')?.click();
+  if (!state.query.trim()) return;
+  const cat = findCategory(state.query);
+  if (cat) navigate(`#cat-${cat.id}`);
+  else els.grid.querySelector('.tool-card')?.click();
 });
+
+/** Catégorie nommée par la requête : id, libellé complet ou son 1er mot (casse et accents ignorés). */
+function findCategory(raw) {
+  const q = toWords(raw).join(' ');
+  return categories.find(({ id, label }) => {
+    if (id === 'all') return false;
+    const words = toWords(label);
+    return q === id || q === words.join(' ') || q === words[0];
+  });
+}
 els.random.addEventListener('click', () => navigate(`#${tools[Math.floor(Math.random() * tools.length)].id}`));
 els.toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: scrollBehavior() }));
 {
