@@ -523,6 +523,9 @@ const additions = [
   ['text-encoding', 'Convertisseur d’encodage texte', 'text', 'binary', 'Affichez du texte en UTF-8, hexadécimal ou binaire.'],
   ['line-numberer', 'Numéroteur de lignes', 'text', 'list-ordered', 'Ajoutez ou retirez les numéros de ligne.'],
   ['word-frequency', 'Analyseur de fréquence des mots', 'text', 'chart-no-axes-column', 'Classez les mots les plus fréquents.'],
+  ['spell-checker-pro', 'Vérificateur d’orthographe avancé', 'text', 'spell-check', 'Corrigez fautes, accords courants, typographie française (espaces insécables), répétitions et phrases trop longues, avec suggestions cliquables (français, anglais).'],
+  ['plagiarism-checker', 'Détecteur de plagiat', 'text', 'copy-check', 'Comparez un texte à vos propres sources : passages communs surlignés, pourcentage de similarité et répétitions internes (sans recherche sur Internet).'],
+  ['ai-text-detector', 'Détecteur de texte IA', 'text', 'scan-search', 'Estimez par des statistiques simples si un texte ressemble à un texte généré : score indicatif, non fiable, à ne jamais utiliser pour accuser.'],
   ['timestamp-converter', 'Convertisseur de timestamps', 'dev', 'clock-3', 'Convertissez timestamps Unix et dates ISO.'],
   ['html-validator', 'Vérificateur HTML', 'dev', 'badge-check', 'Repérez les problèmes HTML courants localement.'],
   ['pomodoro-timer', 'Minuteur Pomodoro', 'utils', 'timer', 'Personnalisez les durées de concentration, de pause et les cycles Pomodoro.'],
@@ -553,6 +556,9 @@ const dedicatedTextModules = {
   'text-encoding': () => import('./tools/text/text-encoding.js'),
   'line-numberer': () => import('./tools/text/line-numberer.js'),
   'word-frequency': () => import('./tools/text/word-frequency.js'),
+  'spell-checker-pro': () => import('./tools/text/spell-checker-pro.js'),
+  'plagiarism-checker': () => import('./tools/text/plagiarism-checker.js'),
+  'ai-text-detector': () => import('./tools/text/ai-text-detector.js'),
 };
 
 const dedicatedDevModules = {
@@ -695,6 +701,9 @@ export const relatedTools = {
   'text-to-slug': ['url-html-codec', 'seo-meta-generator'],
   'text-encoding': ['base-ascii-converter', 'base64-codec', 'url-html-codec'],
   'word-frequency': ['email-extractor', 'url-extractor'],
+  'spell-checker-pro': ['word-counter', 'text-cleaner', 'ai-text-detector'],
+  'plagiarism-checker': ['text-diff', 'ai-text-detector', 'word-frequency'],
+  'ai-text-detector': ['word-counter', 'spell-checker-pro'],
   // Développement
   'json-formatter': ['json-to-csv-xml', 'csv-to-json', 'yaml-json-toml', 'code-formatter', 'file-compressor'],
   'json-to-csv-xml': ['csv-to-json', 'csv-viewer'],
