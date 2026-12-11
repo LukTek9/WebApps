@@ -38,7 +38,7 @@ const FORMATS = {
 const FFMPEG_VERSION = '0.12.10';
 const FFMPEG_CORE_VERSION = '0.12.6';
 const FFMPEG_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@${FFMPEG_VERSION}/dist/umd`;
-const FFMPEG_CORE_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/umd`;
+const FFMPEG_CORE_CDN = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/esm`; // esm : le Worker FFmpeg (type module) ne peut pas utiliser importScripts, il importe le cœur via import()
 const FFMPEG_WORKER_FILE = '814.ffmpeg.js';
 
 /* ---------- État du module (null quand démonté) ---------- */
