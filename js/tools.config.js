@@ -457,6 +457,22 @@ export const tools = [
     description: "Éditez ou importez des sous-titres SRT, téléchargez le .srt et incrustez-les dans votre vidéo (MP4 ou WEBM), taille et marge réglables, 100 % localement via FFmpeg.wasm.",
     module: () => import('./tools/video/subtitle-burner.js'),
   },
+  {
+    id: 'link-downloader',
+    name: "Téléchargeur vidéo par lien",
+    category: 'video',
+    icon: 'link',
+    description: "Collez un lien YouTube, TikTok, Instagram, X, Facebook, Reddit, Vimeo, SoundCloud… : plateforme détectée, puis ouverture d'un service tiers (cobalt, 9xbuddy…) avec le lien prérempli, en vidéo ou audio seul.",
+    module: () => import('./tools/video/link-downloader.js'),
+  },
+  {
+    id: 'direct-file-downloader',
+    name: "Téléchargeur de fichier par lien direct",
+    category: 'video',
+    icon: 'file-down',
+    description: "Téléchargez une vidéo ou un son depuis un lien direct (.mp4, .webm, .mp3, .m4a, .wav, .ogg…) avec barre de progression et nom de fichier détecté, directement dans votre navigateur.",
+    module: () => import('./tools/video/direct-file-downloader.js'),
+  },
 ];
 
 const additions = [
@@ -688,6 +704,8 @@ export const relatedTools = {
   'video-frame-grabber': ['image-converter', 'image-cropper'],
   'screen-webcam-recorder': ['video-trimmer', 'video-compressor', 'subtitle-burner'],
   'subtitle-burner': ['video-trimmer', 'video-converter'],
+  'link-downloader': ['direct-file-downloader', 'video-to-audio', 'video-converter'],
+  'direct-file-downloader': ['link-downloader', 'video-converter', 'audio-converter'],
   // Texte
   'word-counter': ['word-frequency', 'text-cleaner', 'case-converter', 'typing-speed-test'],
   'text-diff': ['duplicate-line-remover', 'list-sorter', 'text-cleaner'],
