@@ -15,7 +15,7 @@ const TYPES = { spelling: 'Orthographe', grammar: 'Grammaire', punctuation: 'Typ
 const PRIO = { spelling: 0, grammar: 1, punctuation: 2, style: 3 };
 const LONG = { fr: 30, en: 25 };
 const SAMPLE = {
-  fr: "Aujourd'hui , nous avons visité le musée et nous avons vu des tableau magnifiques.Il à fallu attendre très longtemps devant l'entrée !Les enfants étaient vraiment très contents , et ils parle encore de cette journée... Si il fait beau demain, nous retournerons au au parc. En fait, la visite était vraiment intéressante, et la visite guidée nous a appris beaucoups de choses sur l'histoire de la ville, sur ses monuments, sur ses habitants célèbres et sur la façon dont les quartiers se sont développés au fil des siècles jusqu'à aujourd'hui.",
+  fr: "Aujourd'hui , nous avons visité le musée et nous avons vu des tableau magnifiques.Il à fallu attendre très longtemps devant l'entrée !Les enfants étaient vraiment très contents , et ils parle encore de cette journée... On y pense tjr avec plaisir. Si il fait beau demain, nous retournerons au au parc. En fait, la visite était vraiment intéressante, et la visite guidée nous a appris beaucoups de choses sur l'histoire de la ville, sur ses monuments, sur ses habitants célèbres et sur la façon dont les quartiers se sont développés au fil des siècles jusqu'à aujourd'hui.",
   en: "Yesterday i went to the libary with a friend and we spent alot of time reading.It was a amazing experience , and we really enjoyed it. We should of stayed longer but the the library closed at six. Basically, the staff was very very helpful and the building itself, with its tall windows, its quiet reading rooms, its huge collection of old maps and its friendly cafe on the ground floor, is honestly one of the nicest places in town.",
 };
 
@@ -81,7 +81,9 @@ const TEMPLATE = `
   <div class="text-tools__summary" data-counts></div>
   <div class="text-tools__toolbar">
     <button class="btn-primary" type="button" data-action="copy">Copier le texte corrigé</button>
+    <button class="btn-secondary" type="button" data-action="fix-spelling">Corriger les fautes</button>
     <button class="btn-secondary" type="button" data-action="fix-typo">Corriger toute la typographie</button>
+    <button class="btn-secondary" type="button" data-action="undo" hidden>Annuler</button>
   </div>
   <div class="text-check__layout">
     <section class="tool-panel"><h3>Texte annoté</h3><div class="tool-preview-box text-check__preview" data-preview aria-live="off"></div></section>
@@ -362,23 +364,63 @@ function focusIssue(index) {
   card.focus({ preventScroll: true });
 }
 
-function fixTypography() {
+/** Applique en lot les corrections retenues par `pick` (plusieurs passes : une correction peut en révéler une autre). */
+function applyBatch(pick) {
+  const before = state.text.value;
   let n = 0;
-  // Plusieurs passes : une correction peut en révéler une autre (« entrée !Les » → « entrée ! Les » → espace fine).
   for (let pass = 0; pass < 3; pass++) {
-    const fixes = state.issues.filter((it) => it.type === 'punctuation' && it.suggestions.length === 1);
+    const fixes = state.issues.filter(pick);
     if (!fixes.length) break;
     let reach = Infinity;
     let text = state.text.value;
     for (const it of [...fixes].sort((a, b) => b.start - a.start)) {
       if (it.end > reach) continue;
-      text = text.slice(0, it.start) + it.suggestions[0] + text.slice(it.end);
+      const end = it.suggestions[0] === '' && it.removeEnd ? it.removeEnd : it.end;
+      text = text.slice(0, it.start) + it.suggestions[0] + text.slice(end);
       reach = it.start; n++;
     }
     state.text.value = text;
     analyze();
   }
+  if (n) { state.undo = before; state.root.querySelector('[data-action="undo"]').hidden = false; }
+  return n;
+}
+
+function fixTypography() {
+  const n = applyBatch((it) => it.type === 'punctuation' && it.suggestions.length === 1);
   state.status.textContent = n ? `${n} correction${n > 1 ? 's' : ''} typographique${n > 1 ? 's' : ''} appliquée${n > 1 ? 's' : ''}.` : 'Aucune correction typographique à appliquer.';
+}
+
+/**
+ * Correction sûre seulement : règle de grammaire (suggestion unique) ou mot inconnu à suggestion unique.
+ * Laissés au choix manuel : suggestions multiples, noms propres (majuscule), mots courts ou sans voyelle (abréviations, SMS : « tjr »), style.
+ */
+function isSureFix(it) {
+  if (it.suggestions.length !== 1) return false;
+  if (it.type === 'grammar') return true;
+  if (it.type !== 'spelling') return false;
+  const word = state.text.value.slice(it.start, it.end);
+  return word.length >= 4 && /^\p{Ll}/u.test(word) && /[aeiouyàâäéèêëîïôöùûüœæ]/i.test(word);
+}
+
+function fixMistakes() {
+  const n = applyBatch(isSureFix);
+  const left = state.issues.filter((it) => it.type === 'spelling' || it.type === 'grammar').length;
+  const doubt = `${left} laissée${left > 1 ? 's' : ''} à vérifier`;
+  state.status.textContent = `${n} corrigée${n > 1 ? 's' : ''}, ${doubt}.${state.ready ? '' : ' Orthographe non vérifiée : dictionnaire indisponible.'}`;
+}
+
+function resetUndo() {
+  state.undo = undefined;
+  state.root.querySelector('[data-action="undo"]').hidden = true;
+}
+
+function undo() {
+  if (state.undo === undefined) return;
+  state.text.value = state.undo;
+  resetUndo();
+  analyze();
+  state.status.textContent = 'Corrections annulées.';
 }
 
 export function mount(container) {
@@ -396,11 +438,12 @@ export function mount(container) {
     onFiles: async (files) => {
       const [file] = await readTextFiles(files);
       if (!state || !file) return;
-      state.text.value = file.text; analyze();
+      state.text.value = file.text; resetUndo(); analyze();
     },
   });
   container.addEventListener('input', (e) => {
     if (!e.target.matches('[data-text]')) return;
+    resetUndo(); // saisie manuelle : l'annulation restaurerait un texte périmé
     clearTimeout(state.timer);
     state.timer = setTimeout(analyze, 350);
   }, { signal });
@@ -414,9 +457,11 @@ export function mount(container) {
     if (t.dataset.apply) applySuggestion(Number(t.dataset.apply), Number(t.dataset.sugg));
     else if (t.dataset.ignore) { const it = state.issues[Number(t.dataset.ignore)]; if (it) { state.ignored.add(it.key); analyze(); state.status.textContent = 'Signalement ignoré pour cette session.'; } }
     else if (t.dataset.issue) focusIssue(Number(t.dataset.issue));
-    else if (t.dataset.action === 'sample') { state.text.value = SAMPLE[state.lang]; analyze(); }
+    else if (t.dataset.action === 'sample') { state.text.value = SAMPLE[state.lang]; resetUndo(); analyze(); }
     else if (t.dataset.action === 'retry') loadDictionary();
     else if (t.dataset.action === 'fix-typo') fixTypography();
+    else if (t.dataset.action === 'fix-spelling') fixMistakes();
+    else if (t.dataset.action === 'undo') undo();
     else if (t.dataset.action === 'copy') {
       state.status.textContent = (await copyToClipboard(state.text.value)) ? 'Texte corrigé copié.' : 'Copie impossible dans ce navigateur.';
     }
