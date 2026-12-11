@@ -22,6 +22,8 @@ const PLATFORMS = [
   { id: 'twitch', label: 'Twitch', re: /(^|\.)twitch\.tv$/ },
   { id: 'pinterest', label: 'Pinterest', re: /(^|\.)(pinterest\.[a-z.]+|pin\.it)$/ },
   { id: 'bluesky', label: 'Bluesky', re: /(^|\.)bsky\.app$/ },
+  // drm : aucun service proposé, message explicatif à la place (morceau complet protégé).
+  { id: 'spotify', label: 'Spotify', re: /(^|\.)(spotify\.com|spotify\.link)$/, drm: true },
 ];
 
 /**
@@ -102,6 +104,24 @@ function render() {
   const pf = q('platform');
   pf.hidden = false;
   pf.textContent = p ? `Plateforme détectée : ${p.label}` : `Site non reconnu (${u.hostname}) : essayez quand même les services ci-dessous.`;
+
+  if (p?.drm) {
+    const podcast = /\/(episode|show)\//.test(u.pathname);
+    const li = document.createElement('li');
+    li.className = 'lnkdl-notice';
+    li.innerHTML = `
+      <i data-lucide="lock"></i>
+      <div>
+        <p><b>Téléchargement impossible : ${esc(p.label)} protège ses morceaux par DRM.</b> Les services tiers ne donnent en général qu'un extrait de 30 secondes, aucun n'est proposé ici.</p>
+        <p>Pour écouter hors ligne, utilisez le téléchargement de l'application ${esc(p.label)} (abonnement Premium) ou achetez le titre sur une plateforme légale.</p>
+        ${podcast ? "<p>Podcast : beaucoup sont aussi publiés en flux RSS ou sur d'autres plateformes (Apple Podcasts, YouTube, site de l'émission), souvent téléchargeables librement.</p>" : ''}
+        <p><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Ouvrir dans ${esc(p.label)}<span class="sr-only"> (nouvel onglet)</span></a></p>
+      </div>`;
+    list.appendChild(li);
+    setStatus(`Aucun service : contenu ${p.label} protégé (DRM).`, 'error');
+    icons();
+    return;
+  }
 
   const href = u.href;
   const items = SERVICES
