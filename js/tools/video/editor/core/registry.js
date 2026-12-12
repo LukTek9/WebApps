@@ -1,0 +1,98 @@
+/**
+ * registry.js — Registre des extensions (cœur + modules). Contrat détaillé : ../README.md
+ *
+ * Chaque module reçoit une API « scopée » : les ids qu'il déclare sont préfixés par l'id du module
+ * (`base-adjust` + `adjust` → `base-adjust.adjust`), ce qui évite toute collision entre modules.
+ */
+
+const KINDS = ['effects', 'audioEffects', 'generators', 'transitions', 'blends', 'panels', 'commands', 'models'];
+const ZONES = ['left', 'center', 'right', 'bottom'];
+const PARAM_TYPES = ['range', 'checkbox', 'color', 'select', 'text'];
+
+function checkParams(params, where) {
+  for (const p of params || []) {
+    if (!p.key || !/^[a-z][a-zA-Z0-9]*$/.test(p.key)) throw new Error(`${where} : clé de paramètre invalide « ${p.key} » (lettres et chiffres).`);
+    if (!PARAM_TYPES.includes(p.type)) throw new Error(`${where} : type de paramètre « ${p.type} » inconnu.`);
+    if (p.default === undefined) throw new Error(`${where} : paramètre « ${p.key} » sans valeur par défaut.`);
+  }
+}
+
+export class Registry {
+  constructor() {
+    for (const k of KINDS) this[k] = new Map();
+    this.shortcuts = [];   // { keys, command, label }
+    this.menus = [];       // { menu, label, command, order }
+    this.schemas = new Map(); // moduleId → { version, defaults, migrate }
+    this.modules = [];     // { id, name, version, error? }
+    this.setups = [];      // fonctions (editor) => cleanup, appelées au montage de l'éditeur
+  }
+
+  /** API d'un module : toutes les déclarations passent par ici. */
+  api(moduleId) {
+    const full = (id) => (String(id).includes('.') ? id : `${moduleId}.${id}`);
+    const add = (kind, def, extra) => {
+      if (!def || !def.id) throw new Error(`${moduleId} : ${kind} sans id.`);
+      const id = full(def.id);
+      if (this[kind].has(id)) throw new Error(`${moduleId} : « ${id} » déjà déclaré.`);
+      checkParams(def.params, id);
+      extra?.(def, id);
+      this[kind].set(id, { ...def, id, module: moduleId });
+      return id;
+    };
+    return {
+      moduleId,
+      /** Effet vidéo : { id, name, category?, params, shader (string | string[] multi-passes) }. */
+      effect: (def) => add('effects', def, (d, id) => {
+        if (!d.shader) throw new Error(`${id} : shader GLSL manquant.`);
+      }),
+      /** Effet audio : { id, name, params, create(ctx, values) → { input, output, set(values) } }. */
+      audioEffect: (def) => add('audioEffects', def, (d, id) => { if (typeof d.create !== 'function') throw new Error(`${id} : create() manquant.`); }),
+      /** Générateur (titre, mire…) : { id, name, params, duration?, draw(ctx2d, { params, time, width, height }) }. */
+      generator: (def) => add('generators', def, (d, id) => { if (typeof d.draw !== 'function') throw new Error(`${id} : draw() manquant.`); }),
+      /** Transition d'entrée/sortie : { id, name, duration?, params?, glsl: 'vec4 transition(vec4 under, vec4 over, float p, vec2 uv)' }. */
+      transition: (def) => add('transitions', def, (d, id) => { if (!d.glsl) throw new Error(`${id} : glsl manquant.`); }),
+      /** Mode de fusion : { id, name, glsl: 'vec3 blend(vec3 src, vec3 dst)' }. */
+      blend: (def) => add('blends', def, (d, id) => { if (!d.glsl) throw new Error(`${id} : glsl manquant.`); }),
+      /** Panneau : { id, title, icon?, zone: left|center|right|bottom, mount(el, editor) → cleanup? }. */
+      panel: (def) => add('panels', def, (d, id) => {
+        if (!ZONES.includes(d.zone)) throw new Error(`${id} : zone « ${d.zone} » invalide (${ZONES.join(', ')}).`);
+        if (typeof d.mount !== 'function') throw new Error(`${id} : mount() manquant.`);
+      }),
+      /** Commande annulable ou non : { id, label, run(editor, args), enabled?(editor) }. */
+      command: (def) => add('commands', def, (d, id) => { if (typeof d.run !== 'function') throw new Error(`${id} : run() manquant.`); }),
+      /** Raccourci : { keys: 'Ctrl+Shift+K' | 'K' | 'Alt+ArrowLeft', command, label? }. */
+      shortcut: (def) => { this.shortcuts.push({ ...def, command: full(def.command), module: moduleId }); },
+      /** Entrée de menu : { menu: 'Fichier'|'Édition'|'Lecture'|'Timeline'|'Effets'|'Affichage'|autre, label, command, order? }. */
+      menu: (def) => { this.menus.push({ order: 100, ...def, command: full(def.command), module: moduleId }); },
+      /** Modèle IA téléchargé à la demande : { id, name, url, size (octets) }. Voir editor.models.ensure(id). */
+      model: (def) => add('models', def, (d, id) => { if (!d.url || !(d.size > 0)) throw new Error(`${id} : url et size requis.`); }),
+      /** Données projet du module (project.ext[moduleId]) : { version, defaults() , migrate?(data, fromVersion) }. */
+      schema: (def) => { this.schemas.set(moduleId, def); },
+      /** Code lancé au montage de l'éditeur (écouteurs…) : (editor) => cleanup?. */
+      onMount: (fn) => { this.setups.push(fn); },
+    };
+  }
+
+  /** Charge un module ({ id, name, version, setup(api) }) ; une erreur n'empêche pas les autres de se charger. */
+  install(mod) {
+    if (!mod?.id || typeof mod.setup !== 'function') throw new Error('Module invalide : { id, setup(api) } attendu.');
+    if (this.modules.some((m) => m.id === mod.id)) throw new Error(`Module « ${mod.id} » chargé deux fois.`);
+    mod.setup(this.api(mod.id));
+    this.modules.push({ id: mod.id, name: mod.name || mod.id, version: mod.version || 1 });
+  }
+
+  /** Applique schémas et migrations des modules aux données projet (project.ext). */
+  migrateProject(project) {
+    for (const [id, s] of this.schemas) {
+      const cur = project.ext[id];
+      if (!cur) project.ext[id] = { v: s.version, ...(s.defaults?.() || {}) };
+      else if ((cur.v || 0) < s.version) project.ext[id] = { ...(s.migrate ? s.migrate(cur, cur.v || 0) : cur), v: s.version };
+    }
+    return project;
+  }
+
+  /** Valeurs par défaut des paramètres d'une définition. */
+  static defaults(def) {
+    return Object.fromEntries((def?.params || []).map((p) => [p.key, p.default]));
+  }
+}

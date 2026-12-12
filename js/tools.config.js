@@ -458,6 +458,14 @@ export const tools = [
     module: () => import('./tools/video/subtitle-burner.js'),
   },
   {
+    id: 'video-editor',
+    name: "Montage vidéo",
+    category: 'video',
+    icon: 'clapperboard',
+    description: "Montez vos vidéos comme dans un logiciel pro : timeline multipiste, coupes, effets et titres en direct, images clés, export MP4, WebM, GIF ou audio, 100 % localement dans votre navigateur.",
+    module: () => import('./tools/video/editor/index.js'),
+  },
+  {
     id: 'link-downloader',
     name: "Téléchargeur vidéo par lien",
     category: 'video',

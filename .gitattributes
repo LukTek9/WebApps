@@ -1,0 +1,2 @@
+# Montage video : la liste des modules accepte les ajouts concurrents (une ligne par module).
+js/tools/video/editor/modules/index.js merge=union
