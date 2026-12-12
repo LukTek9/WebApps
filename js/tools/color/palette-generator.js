@@ -40,7 +40,7 @@ function render() {
       : repetition ? (repetition % 2 ? 14 : -14) : 0;
     return rgbToHex(rotateHsl(base, offset, lightnessOffset));
   });
-  const textColor = themeColorHex('--color-text');
+  const textColor = themeColorHex('--ink-base');
   const surfaceColor = themeColorHex('--color-surface');
   const container = ui.query('[data-palette]');
   container.replaceChildren();

@@ -67,7 +67,7 @@ export function mount(container) {
     description: 'Convertissez une couleur entre HEX, RGB, HSL, HSV et CMYK avec un aperçu en direct.',
     content: CONTENT,
   });
-  textColor = themeColorHex('--color-text');
+  textColor = themeColorHex('--ink-base');
   surfaceColor = themeColorHex('--color-surface');
   textRgb = parseColor(textColor);
   surfaceRgb = parseColor(surfaceColor);
