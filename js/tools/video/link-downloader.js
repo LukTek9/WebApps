@@ -169,6 +169,10 @@ const TEMPLATE = `
     <p class="lnkdl-platform" id="lnkdl-platform" hidden></p>
     <p class="lnkdl-status status-muted" id="lnkdl-status" role="status" aria-live="polite"></p>
   </div>
+  <div class="lnkdl-notice" role="note">
+    <i data-lucide="triangle-alert"></i>
+    <p><b>Services instables.</b> Ces services tiers ne dépendent pas de ce site : ils peuvent changer, tomber en panne ou cesser de fonctionner sans préavis.</p>
+  </div>
   <ul class="lnkdl-list" id="lnkdl-services" aria-label="Services de téléchargement"></ul>
   <div class="lnkdl-notice" role="note">
     <i data-lucide="shield-alert"></i>
