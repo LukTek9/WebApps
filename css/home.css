@@ -12,7 +12,7 @@
 }
 
 .filter-btn {
-  color: #716f7b;
+  color: #5f5d69; /* 5,5:1 sur l'en-tête translucide (WCAG AA) */
   font-size: 0.83rem;
 }
 

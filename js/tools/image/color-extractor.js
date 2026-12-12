@@ -230,10 +230,10 @@ export function mount(container, ctx) {
         <div class="cex-box">
           <h4>Couleur <span data-state></span></h4>
           <div class="cex-big" data-big>—</div>
-          <div class="cex-fmt"><b>HEX</b><span data-f="hex">—</span><button class="cex-btn alt sm" data-copy="hex" disabled><i data-lucide="copy"></i></button></div>
-          <div class="cex-fmt"><b>RGB</b><span data-f="rgb">—</span><button class="cex-btn alt sm" data-copy="rgb" disabled><i data-lucide="copy"></i></button></div>
-          <div class="cex-fmt"><b>HSL</b><span data-f="hsl">—</span><button class="cex-btn alt sm" data-copy="hsl" disabled><i data-lucide="copy"></i></button></div>
-          <div class="cex-fmt"><b>CMJN</b><span data-f="cmjn">—</span><button class="cex-btn alt sm" data-copy="cmjn" disabled><i data-lucide="copy"></i></button></div>
+          <div class="cex-fmt"><b>HEX</b><span data-f="hex">—</span><button class="cex-btn alt sm" data-copy="hex" aria-label="Copier la valeur HEX" title="Copier HEX" disabled><i data-lucide="copy"></i></button></div>
+          <div class="cex-fmt"><b>RGB</b><span data-f="rgb">—</span><button class="cex-btn alt sm" data-copy="rgb" aria-label="Copier la valeur RGB" title="Copier RGB" disabled><i data-lucide="copy"></i></button></div>
+          <div class="cex-fmt"><b>HSL</b><span data-f="hsl">—</span><button class="cex-btn alt sm" data-copy="hsl" aria-label="Copier la valeur HSL" title="Copier HSL" disabled><i data-lucide="copy"></i></button></div>
+          <div class="cex-fmt"><b>CMJN</b><span data-f="cmjn">—</span><button class="cex-btn alt sm" data-copy="cmjn" aria-label="Copier la valeur CMJN" title="Copier CMJN" disabled><i data-lucide="copy"></i></button></div>
           <h4>Nuancier</h4>
           <div class="cex-shades" data-shades></div>
         </div>

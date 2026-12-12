@@ -81,7 +81,7 @@ export function mount(container, ctx) {
 
   container.innerHTML = `
     <div class="img2pdf">
-      <div class="img2pdf-drop" data-role="drop">
+      <div class="img2pdf-drop" data-role="drop" role="button" tabindex="0" aria-label="Ajouter des images : glisser-déposer ou parcourir">
         <i data-lucide="file-up"></i>
         <p><strong>Glissez vos images ici</strong> ou cliquez pour parcourir</p>
         <p class="img2pdf-hint">PNG, JPG, WebP — plusieurs fichiers</p>
@@ -185,6 +185,7 @@ export function mount(container, ctx) {
 
   // --- Zone de dépôt
   drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
   input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('is-over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));

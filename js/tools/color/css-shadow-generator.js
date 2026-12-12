@@ -8,11 +8,11 @@ const CONTENT = `
   <div class="security-tools__layout">
     <section class="security-tools__panel">
       <label class="security-tools__field">Couleur de l’ombre<input data-color type="color"></label>
-      <label class="security-tools__field">Décalage horizontal · <output data-value="x">12 px</output><input data-x type="range" min="-40" max="40" value="12"></label>
-      <label class="security-tools__field">Décalage vertical · <output data-value="y">12 px</output><input data-y type="range" min="-40" max="40" value="12"></label>
-      <label class="security-tools__field">Flou · <output data-value="blur">24 px</output><input data-blur type="range" min="0" max="80" value="24"></label>
-      <label class="security-tools__field">Extension · <output data-value="spread">0 px</output><input data-spread type="range" min="-24" max="40" value="0"></label>
-      <label class="security-tools__field">Opacité · <output data-value="opacity">24 %</output><input data-opacity type="range" min="0" max="100" value="24"></label>
+      <label class="security-tools__field">Décalage horizontal · <output data-value="x">12 px</output><input data-x type="range" aria-label="Décalage horizontal" min="-40" max="40" value="12"></label>
+      <label class="security-tools__field">Décalage vertical · <output data-value="y">12 px</output><input data-y type="range" aria-label="Décalage vertical" min="-40" max="40" value="12"></label>
+      <label class="security-tools__field">Flou · <output data-value="blur">24 px</output><input data-blur type="range" aria-label="Flou" min="0" max="80" value="24"></label>
+      <label class="security-tools__field">Extension · <output data-value="spread">0 px</output><input data-spread type="range" aria-label="Extension" min="-24" max="40" value="0"></label>
+      <label class="security-tools__field">Opacité · <output data-value="opacity">24 %</output><input data-opacity type="range" aria-label="Opacité" min="0" max="100" value="24"></label>
       <label class="security-tools__options"><span><input data-inset type="checkbox"> Ombre intérieure</span></label>
       <div class="security-tools__actions"><button class="btn-secondary" data-action="copy" type="button">Copier le CSS</button><button class="btn-secondary" data-action="download" type="button">Télécharger le CSS</button></div>
     </section>

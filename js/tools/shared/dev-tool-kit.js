@@ -8,7 +8,7 @@ export function createWorkspace(container, { title, description, sourceLabel, ou
       <div class="dev-tools__workspace">
         <section class="dev-tools__panel">
           <div class="dev-tools__panel-head"><strong>${sourceLabel}</strong><span data-source-count></span></div>
-          <textarea class="dev-tools__input dev-tools__source" data-source spellcheck="false" placeholder="${sourcePlaceholder}"></textarea>
+          <textarea class="dev-tools__input dev-tools__source" data-source spellcheck="false" aria-label="${sourceLabel}" placeholder="${sourcePlaceholder}"></textarea>
         </section>
         <section class="dev-tools__panel">
           <div class="dev-tools__panel-head"><strong>${outputLabel}</strong><span data-output-count></span></div>

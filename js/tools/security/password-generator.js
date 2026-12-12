@@ -9,7 +9,7 @@ const CONTENT = `
       <div class="security-tools__panel-heading"><div><h3>Paramètres</h3><p>Le générateur utilise l’aléatoire cryptographique du navigateur.</p></div></div>
       <div class="security-tools__controls">
         <label class="security-tools__field">Style<select data-mode><option value="random">Aléatoire</option><option value="pronounceable">Prononçable</option></select></label>
-        <label class="security-tools__field">Longueur <output data-length>20</output><input data-size type="range" min="8" max="64" value="20"></label>
+        <label class="security-tools__field">Longueur <output data-length>20</output><input data-size type="range" aria-label="Longueur du mot de passe" min="8" max="64" value="20"></label>
         <label class="security-tools__field">Nombre de résultats<input data-count type="number" min="1" max="20" value="1"></label>
       </div>
       <fieldset class="security-tools__options" data-character-options><legend>Caractères inclus</legend>

@@ -384,7 +384,7 @@ const TEMPLATE = `
         <input type="color" id="qrg-bg" value="#ffffff">
       </label>
       <label class="qrg__field qrg__field--full">Taille : <output id="qrg-size-out">512 px</output>
-        <input type="range" id="qrg-size" min="128" max="1024" step="32" value="512">
+        <input type="range" id="qrg-size" aria-label="Taille du QR code en pixels" min="128" max="1024" step="32" value="512">
       </label>
       <label class="qrg__field qrg__field--full">Correction d'erreur
         <select id="qrg-ecl">
