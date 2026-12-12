@@ -192,6 +192,9 @@ export async function phase1() {
       const d2 = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await m4a.blob.arrayBuffer());
       ok('export AAC (M4A)', Math.abs(d2.duration - ed.duration) < 0.1, `${d2.duration.toFixed(2)} s`);
     }
+    const mp3 = await exportTimeline(env, { format: 'mp3' });
+    const d3 = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await mp3.blob.arrayBuffer());
+    ok('export MP3 (lamejs chargé à la demande)', mp3.blob.type === 'audio/mpeg' && Math.abs(d3.duration - ed.duration) < 0.15, `${mp3.blob.size} octets, ${d3.duration.toFixed(2)} s`);
     const gif = await exportTimeline(env, { format: 'gif', scale: 0.25, fps: 10 });
     const bmp = await createImageBitmap(gif.blob);
     ok('export GIF animé lisible', gif.blob.size > 500 && bmp.width === 480, `${gif.blob.size} octets, ${bmp.width}×${bmp.height}`);

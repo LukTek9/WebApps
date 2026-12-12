@@ -58,7 +58,7 @@ export async function capabilities() {
     webm: has && !!(await pickVideo('webm', 1280, 720, 30, 4e6)),
     wav: true,
     m4a: await audio('mp4a.40.2'),
-    mp3: await audio('mp3'),
+    mp3: true, // WebCodecs si possible, sinon lamejs chargé à la demande
     gif: true,
     png: true,
     jpeg: true,
@@ -85,6 +85,31 @@ async function encodeAudio(buffer, codec, onChunk, signal) {
   await encoder.flush();
   encoder.close();
   if (fail) throw fail;
+}
+
+/** Encodeur MP3 de secours (aucun navigateur n'encode le MP3 en WebCodecs) : lamejs, chargé depuis un CDN au premier export MP3. */
+const LAMEJS_LIB = {
+  key: 'lamejs',
+  global: () => window.lamejs?.Mp3Encoder && window.lamejs,
+  sources: ['https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js', 'https://unpkg.com/lamejs@1.2.1/lame.min.js'],
+};
+
+async function encodeMp3Lame(buffer, parts, onProgress, signal) {
+  const { loadScriptLib } = await import('../../../shared/dom-to-pdf.js');
+  const lame = await loadScriptLib(LAMEJS_LIB);
+  const enc = new lame.Mp3Encoder(2, buffer.sampleRate, 192);
+  const toI16 = (f) => { const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); o[i] = v < 0 ? v * 0x8000 : v * 0x7fff; } return o; };
+  const L = toI16(buffer.getChannelData(0)), R = toI16(buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : buffer.getChannelData(0));
+  const block = 1152 * 64;
+  for (let i = 0; i < L.length; i += block) {
+    if (signal?.aborted) throw abortError();
+    const out = enc.encodeBuffer(L.subarray(i, i + block), R.subarray(i, i + block));
+    if (out.length) parts.push(new Uint8Array(out));
+    onProgress(Math.min(1, (i + block) / L.length));
+    await new Promise((r) => setTimeout(r, 0)); // laisse respirer l'interface
+  }
+  const end = enc.flush();
+  if (end.length) parts.push(new Uint8Array(end));
 }
 
 /** File d'attente de l'encodeur vidéo : évite de saturer la mémoire. */
@@ -120,7 +145,12 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
     if (opts.format === 'wav') return { blob: encodeWav(mix), ext: 'wav', warnings };
     if (opts.format === 'mp3') {
       const parts = [];
-      await encodeAudio(mix, 'mp3', (c) => { const d = new Uint8Array(c.byteLength); c.copyTo(d); parts.push(d); }, signal);
+      if (await supported({ codec: 'mp3', sampleRate: rate, numberOfChannels: 2, bitrate: 192000 }, globalThis.AudioEncoder)) {
+        await encodeAudio(mix, 'mp3', (c) => { const d = new Uint8Array(c.byteLength); c.copyTo(d); parts.push(d); }, signal);
+      } else {
+        onProgress(0.1, 'Chargement de l’encodeur MP3…');
+        await encodeMp3Lame(mix, parts, (p) => onProgress(0.1 + p * 0.9, 'Encodage MP3…'), signal);
+      }
       return { blob: new Blob(parts, { type: 'audio/mpeg' }), ext: 'mp3', warnings };
     }
     const mux = new Mp4Muxer({ audio: { sampleRate: rate, channels: 2 } });

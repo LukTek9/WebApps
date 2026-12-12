@@ -1,7 +1,8 @@
 # Montage vidéo — socle et contrat des modules
 
 Outil `video-editor` (catégorie Vidéo). 100 % client, sans dépendance : démultiplexeurs MP4/WebM, décodage
-WebCodecs, rendu WebGL2, audio WebAudio, muxers MP4/WebM, GIF et ZIP écrits à la main.
+WebCodecs, rendu WebGL2, audio WebAudio, muxers MP4/WebM, GIF et ZIP écrits à la main. Seule exception :
+l'export MP3 charge lamejs 1.2.1 depuis un CDN au premier usage (aucun navigateur n'encode le MP3).
 
 ## Arborescence
 
