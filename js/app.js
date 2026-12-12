@@ -492,12 +492,20 @@ async function openTool(id) {
     els.body.innerHTML = '';
     await mod.mount(els.body, { tool });
     state.activeModule = mod;
+    if (tool.network && !navigator.onLine) {
+      const notice = document.createElement('p');
+      notice.className = 'workspace__status is-error';
+      notice.setAttribute('role', 'status');
+      notice.textContent = 'Hors ligne : cet outil passe par un service tiers et a besoin d’une connexion internet.';
+      els.body.prepend(notice);
+    }
     refreshIcons();
     animateToolContent(els.body);
   } catch (err) {
     console.error(`[tool:${id}]`, err);
     state.loaded.delete(id);
-    showStatus(`Impossible de charger l'outil « ${tool.name} ». ${err.message ?? ''}`, true);
+    const offline = navigator.onLine ? '' : ' Hors ligne : ouvrez-le une première fois avec une connexion pour l’utiliser ensuite sans réseau.';
+    showStatus(`Impossible de charger l'outil « ${tool.name} ». ${err.message ?? ''}${offline}`, true);
   }
 }
 
