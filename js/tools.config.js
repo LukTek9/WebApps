@@ -772,3 +772,7 @@ export const relatedTools = {
 for (const [id, name, category, icon, description] of additions) {
   tools.push({ id, name, category, icon, description: `${description} Traitement 100 % local.`, module: dedicatedTextModules[id] || dedicatedCalcModules[id] || dedicatedDataModules[id] || dedicatedDesignModules[id] || dedicatedUtilityModules[id] || dedicatedSecurityModules[id] || dedicatedDevModules[id] || (() => import(`./tools/${id}.js`)) });
 }
+
+/** Outils qui dépendent d'un service tiers (mise en relation PeerJS, téléchargeurs) : réseau requis, même app installée. */
+const networkTools = new Set(['file-transfer', 'live-stream-share', 'meeting-room', 'link-downloader', 'direct-file-downloader']);
+for (const tool of tools) if (networkTools.has(tool.id)) tool.network = true;

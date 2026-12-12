@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://luktek9.github.io/WebApps/sitemap.xml

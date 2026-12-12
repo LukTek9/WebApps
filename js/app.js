@@ -404,6 +404,60 @@ function syncCategoryBg(sectioned = state.category === 'all' || Boolean(buildQue
   initCategoryScrollBg(sectioned ? els.home : null, sectioned ? null : categories.find((c) => c.id === state.category));
 }
 
+/* ---------- SEO : titre, description, Open Graph, canonical et JSON-LD selon la vue ---------- */
+const SITE_URL = 'https://luktek9.github.io/WebApps/'; // GitHub Pages du dépôt
+const SITE_NAME = 'WebApp Tools';
+const HOME_SEO = {
+  title: 'WebApp Tools — Boîte à outils en ligne',
+  description: document.querySelector('meta[name="description"]')?.content ?? '',
+  url: SITE_URL,
+};
+const APP_CATEGORY = {
+  audio: 'MultimediaApplication', video: 'MultimediaApplication', image: 'MultimediaApplication',
+  pdf: 'BusinessApplication', text: 'BusinessApplication', dev: 'DeveloperApplication',
+  security: 'SecurityApplication', color: 'DesignApplication',
+};
+/** URL indexable d'un outil : le fragment (#id) est ignoré par les moteurs, la requête non. */
+const toolUrl = (tool) => `${SITE_URL}?outil=${encodeURIComponent(tool.id)}`;
+
+function setMeta(attr, key, content) {
+  let meta = document.head.querySelector(`meta[${attr}="${key}"]`);
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.setAttribute(attr, key);
+    document.head.appendChild(meta);
+  }
+  meta.content = content;
+}
+
+function setSeo({ title, description, url, tool }) {
+  document.title = title;
+  setMeta('name', 'description', description);
+  setMeta('property', 'og:title', title);
+  setMeta('property', 'og:description', description);
+  setMeta('property', 'og:url', url);
+  setMeta('name', 'twitter:title', title);
+  setMeta('name', 'twitter:description', description);
+  const canonical = document.head.querySelector('link[rel="canonical"]');
+  if (canonical) canonical.href = url;
+  const ld = document.getElementById('ld-json');
+  if (ld) ld.textContent = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: tool?.name ?? SITE_NAME,
+    description,
+    url,
+    applicationCategory: APP_CATEGORY[tool?.category] ?? 'UtilitiesApplication',
+    operatingSystem: 'Web',
+    browserRequirements: 'Navigateur récent avec JavaScript',
+    inLanguage: 'fr',
+    isAccessibleForFree: true,
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR' },
+    image: `${SITE_URL}icons/icon-512.png`,
+    ...(tool && { isPartOf: { '@type': 'WebSite', name: SITE_NAME, url: SITE_URL } }),
+  });
+}
+
 /* ---------- Workspace ---------- */
 function showStatus(message, isError = false) {
   els.body.innerHTML = '';
@@ -482,6 +536,7 @@ async function openTool(id) {
   initCategoryScrollBg(null, categories.find((c) => c.id === tool.category));
   animateWorkspaceEnter(els.workspace);
   els.title.textContent = tool.name;
+  setSeo({ title: `${tool.name} — ${SITE_NAME}`, description: tool.description, url: toolUrl(tool), tool });
   showStatus('Chargement…');
   window.scrollTo({ top: 0 });
 
@@ -492,12 +547,20 @@ async function openTool(id) {
     els.body.innerHTML = '';
     await mod.mount(els.body, { tool });
     state.activeModule = mod;
+    if (tool.network && !navigator.onLine) {
+      const notice = document.createElement('p');
+      notice.className = 'workspace__status is-error';
+      notice.setAttribute('role', 'status');
+      notice.textContent = 'Hors ligne : cet outil passe par un service tiers et a besoin d’une connexion internet.';
+      els.body.prepend(notice);
+    }
     refreshIcons();
     animateToolContent(els.body);
   } catch (err) {
     console.error(`[tool:${id}]`, err);
     state.loaded.delete(id);
-    showStatus(`Impossible de charger l'outil « ${tool.name} ». ${err.message ?? ''}`, true);
+    const offline = navigator.onLine ? '' : ' Hors ligne : ouvrez-le une première fois avec une connexion pour l’utiliser ensuite sans réseau.';
+    showStatus(`Impossible de charger l'outil « ${tool.name} ». ${err.message ?? ''}${offline}`, true);
   }
 }
 
@@ -554,7 +617,12 @@ function showCategory(id) {
   els.catClear.hidden = true;
   setActiveThemeColor(id);
   renderFilters();
-  document.title = `${cat.label} — WebApp Tools`;
+  const catTotal = tools.filter((tool) => tool.category === id).length;
+  setSeo({
+    title: `${cat.label} — ${SITE_NAME}`,
+    description: `${catTotal} outils ${cat.label} gratuits, traités localement dans votre navigateur.`,
+    url: SITE_URL, // pas d'URL indexable propre aux catégories
+  });
   els.cat.style.setProperty('--category-color', cat.color);
   els.catIcon.replaceChildren(document.createElement('i'));
   els.catIcon.firstChild.setAttribute('data-lucide', cat.icon); // Lucide remplace le <i> par un <svg>
@@ -570,7 +638,7 @@ function showCategory(id) {
 
 function route() {
   const id = decodeURIComponent(location.hash.slice(1));
-  document.title = 'WebApp Tools — Boîte à outils en ligne';
+  setSeo(HOME_SEO);
   if (id.startsWith('cat-') && categories.some((c) => c.id === id.slice(4) && c.id !== 'all')) showCategory(id.slice(4));
   else if (tools.some((t) => t.id === id)) openTool(id);
   else showHome();
@@ -715,6 +783,17 @@ initMobileHeaderAutoHide(document.querySelector('.site-header'));
   if (siteHeader) {
     syncHeaderHeight();
     new ResizeObserver(syncHeaderHeight).observe(siteHeader);
+  }
+}
+
+// URL indexable ?outil=<id> (sitemap.xml) → route par ancre #<id> de l'app.
+{
+  const params = new URLSearchParams(location.search);
+  const id = params.get('outil');
+  if (id && !location.hash && tools.some((t) => t.id === id)) {
+    params.delete('outil');
+    const rest = params.toString();
+    history.replaceState(null, '', `${location.pathname}${rest ? `?${rest}` : ''}#${id}`);
   }
 }
 
