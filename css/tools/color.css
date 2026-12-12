@@ -1,0 +1,51 @@
+/* tools/color.css — Styles des outils de la catégorie « color ». */
+
+/* ===== Couleur & design ===== */
+.color-tools__swatch,
+.color-tools__gradient-preview,
+.color-tools__shadow-stage,
+.color-tools__contrast-preview,
+.color-tools__pattern-preview,
+.color-tools__radius-stage,
+.color-tools__raster-preview {
+  min-width: 0; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-md); background-color: var(--color-surface-alt);
+}
+.color-tools__swatch { display: grid; align-content: center; gap: var(--space-2); min-height: 12rem; padding: var(--space-6); }
+.color-tools__format-list { display: grid; gap: var(--space-2); }
+.color-tools__format-row,
+.color-tools__contrast-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.color-tools__format-row code { overflow-wrap: anywhere; color: var(--color-text-muted); }
+.color-tools__stops { display: grid; gap: var(--space-3); }
+.color-tools__stop { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(12rem, 2fr) auto; align-items: end; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); }
+.color-tools__gradient-preview { min-height: 16rem; }
+.color-tools__shadow-stage { display: grid; place-items: center; min-height: 17rem; padding: var(--space-8); }
+.color-tools__shadow-card { display: grid; place-items: center; width: min(100%, 20rem); min-height: 8rem; padding: var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg); color: var(--color-text); background: var(--color-surface); font-weight: var(--font-weight-bold); }
+.color-tools__contrast-preview { display: grid; gap: var(--space-3); padding: var(--space-5); color: var(--color-text); background: var(--color-surface); }
+.color-tools__contrast-preview p { margin: 0; font-size: var(--font-size-lg); }
+.color-tools__contrast-preview span { font-size: 1.5rem; font-weight: var(--font-weight-bold); }
+.color-tools__contrast-results { display: grid; gap: var(--space-2); }
+.color-tools__contrast-row [data-state="success"] { color: var(--color-success); }
+.color-tools__contrast-row [data-state="error"] { color: var(--color-error); }
+.color-tools__pattern-preview { min-height: 18rem; }
+.color-tools__radius-controls { display: grid; gap: var(--space-3); }
+.color-tools__radius-row { display: grid; grid-template-columns: auto repeat(2, minmax(0, 1fr)); align-items: end; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); }
+.color-tools__radius-stage { display: grid; place-items: center; min-height: 18rem; padding: var(--space-6); }
+.color-tools__radius-shape { width: min(100%, 22rem); aspect-ratio: 4 / 3; border: 1px solid var(--color-border); }
+.color-tools__palette { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: var(--space-3); }
+.color-tools__palette-swatch { display: grid; align-content: end; gap: var(--space-2); min-width: 0; min-height: 10rem; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.color-tools__palette-swatch code { font: inherit; font-size: var(--font-size-sm); font-weight: var(--font-weight-bold); }
+.color-tools__image-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.color-tools__image-comparison figure { display: grid; align-content: start; gap: var(--space-2); min-width: 0; margin: 0; }
+.color-tools__image-comparison figcaption { color: var(--color-text-muted); font-weight: var(--font-weight-medium); }
+.color-tools__image-comparison img { display: block; max-width: 100%; max-height: 28rem; margin-inline: auto; object-fit: contain; border-radius: var(--radius-sm); }
+.color-tools__image-comparison [hidden],
+.color-tools__raster-preview [hidden] { display: none; }
+.color-tools__raster-preview { display: grid; place-items: center; min-height: 16rem; padding: var(--space-4); }
+.color-tools__raster-preview img { display: block; max-width: 100%; max-height: 34rem; object-fit: contain; }
+.color-tools__svg-source,
+.color-tools__svg-output { min-height: 18rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+@media (max-width: 700px) {
+  .color-tools__stop { grid-template-columns: 1fr; }
+  .color-tools__radius-row { grid-template-columns: 1fr; }
+  .color-tools__image-comparison { grid-template-columns: 1fr; }
+}

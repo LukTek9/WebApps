@@ -1,0 +1,22 @@
+/* tools/calc.css — Styles des outils de la catégorie « calc ». */
+
+/* ===== Outils calculs et conversions ===== */
+.calc-tools__answer { display: block; margin: 0; color: var(--theme-accent); font-size: clamp(2rem, 5vw, 3.25rem); font-weight: var(--font-weight-bold); line-height: 1.15; overflow-wrap: anywhere; }
+.calc-tools__equivalents { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--space-3); }
+.calc-tools__equivalent { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); }
+.calc-tools__equivalent span { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.calc-tools__equivalent strong { color: var(--color-text); overflow-wrap: anywhere; }
+.calc-tools__proportion { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--space-2); align-items: end; }
+.calc-tools__proportion > span { padding-bottom: var(--space-3); color: var(--color-text-muted); font-weight: var(--font-weight-bold); }
+.calc-tools__stack { display: flex; width: 100%; height: 0.8rem; overflow: hidden; border-radius: var(--radius-pill); background: var(--color-border); }
+.calc-tools__stack-capital { height: 100%; background: var(--theme-accent); transition: width var(--transition); }
+.calc-tools__stack-interest { height: 100%; background: var(--color-success); transition: width var(--transition); }
+.calc-tools__gauge-track { position: relative; height: 0.8rem; border: 1px solid var(--color-border); border-radius: var(--radius-pill); background: var(--color-surface-alt); }
+.calc-tools__gauge-track i { position: absolute; top: 50%; width: 0.45rem; height: 1.4rem; border: 2px solid var(--color-surface); border-radius: var(--radius-pill); background: var(--theme-accent); transform: translate(-50%, -50%); transition: left var(--transition); }
+.calc-tools__gauge-labels { display: flex; justify-content: space-between; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.calc-tools__classification { margin: 0; color: var(--color-text-muted); font-weight: var(--font-weight-bold); }
+.calc-tools__callout { margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-surface-alt); }
+@media (max-width: 700px) {
+  .calc-tools__proportion { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calc-tools__proportion > span { display: none; }
+}
