@@ -682,7 +682,7 @@ const CONTENT = `
           <input type="number" data-max-recv min="1" max="50" step="1" value="1" inputmode="numeric">
         </label>
       </div>
-      <p class="security-tools__hint">Le nombre de destinataires compte toutes les personnes servies pendant le partage, même celles qui ont fini : au-delà, les connexions sont refusées. Modifiable pendant le partage.</p>
+      <p class="security-tools__hint">Au-delà, les connexions sont refusées. Modifiable pendant le partage.</p>
       <div class="security-tools__actions">
         <button class="btn-primary" type="button" data-action="start" disabled><i data-lucide="send"></i> Créer le code</button>
         <button class="btn-secondary" type="button" data-action="stop" disabled><i data-lucide="square"></i> Arrêter le partage</button>
@@ -726,7 +726,7 @@ const CONTENT = `
     </header>
     <div class="file-preview__body" data-preview-body></div>
   </dialog>
-  <p class="security-tools__hint">Pair à pair (WebRTC) : les fichiers vont directement d'un navigateur à l'autre, chiffrés, sans limite de taille imposée. Seule la mise en relation passe par le serveur public PeerJS (connexion internet requise). Les fichiers reçus restent en mémoire jusqu'à leur enregistrement.</p>`;
+  <p class="security-tools__hint">Pair à pair chiffré (WebRTC), sans limite de taille, mise en relation via PeerJS. Internet requis.</p>`;
 
 /* ==========================================================================
    API publique du module

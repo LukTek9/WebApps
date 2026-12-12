@@ -31,7 +31,7 @@ const CONTENT = `
           <select data-to></select>
         </label>
       </div>
-      <p class="security-tools__hint">Les unités sont converties avec leurs facteurs standards; la température utilise les transformations Celsius/Fahrenheit/Kelvin.</p>
+      <p class="security-tools__hint">Facteurs de conversion standards.</p>
     </section>
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Conversion en direct</h3><p>Le calcul se met à jour à chaque modification.</p></div></div>

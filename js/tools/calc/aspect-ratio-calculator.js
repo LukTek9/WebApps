@@ -54,7 +54,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Largeur</th><th scope="col">Hauteur</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Les hauteurs du tableau suivent le ratio cible. Pour la vidéo, privilégiez des dimensions paires (mode d’arrondi « pair »).</p>
+    <p class="security-tools__hint">Pour la vidéo, préférez des dimensions paires (arrondi « pair »).</p>
   </section>`;
 
 function integer(text, label, min = 1, max = 100000) {

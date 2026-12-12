@@ -9,7 +9,7 @@ const CONTENT = `
   <div class="security-tools__layout">
     <section class="security-tools__panel">
       ${createDropzone({ id: 'image', title: 'Glissez-déposez une image JPEG ici', hint: 'ou cliquez pour parcourir · .jpg, .jpeg', accept: '.jpg,.jpeg,image/jpeg', label: 'Choisir une image JPEG' })}
-      <p class="security-tools__hint">Seuls les fichiers JPEG sont pris en charge. La lecture se fait sur cet appareil; les données de localisation restent visibles dans les résultats.</p>
+      <p class="security-tools__hint">JPEG uniquement, lu sur cet appareil. La localisation reste visible dans les résultats.</p>
       <div class="security-tools__actions">
         <button class="btn-secondary" data-action="copy" type="button" disabled>Copier les métadonnées JSON</button>
         <button class="btn-secondary" data-action="download" type="button" disabled>Télécharger les métadonnées</button>

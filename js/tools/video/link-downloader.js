@@ -171,15 +171,14 @@ const TEMPLATE = `
   </div>
   <div class="lnkdl-notice" role="note">
     <i data-lucide="triangle-alert"></i>
-    <p><b>Services instables.</b> Ces services tiers ne dépendent pas de ce site : ils peuvent changer, tomber en panne ou cesser de fonctionner sans préavis.</p>
+    <p><b>Services instables :</b> indépendants de ce site, ils peuvent cesser de fonctionner sans préavis.</p>
   </div>
   <ul class="lnkdl-list" id="lnkdl-services" aria-label="Services de téléchargement"></ul>
   <div class="lnkdl-notice" role="note">
     <i data-lucide="shield-alert"></i>
     <div>
-      <p><b>Services tiers.</b> Ce site n'envoie rien : votre lien est transmis au service choisi seulement quand vous cliquez. Un navigateur ne peut pas extraire seul une vidéo YouTube ou d'un réseau social.</p>
-      <p>Téléchargez uniquement du contenu dont vous avez les droits ou libre de droits, et respectez les conditions d'utilisation des plateformes.</p>
-      <p>Lien direct vers un fichier (.mp4, .mp3…) ? Utilisez le <a href="#direct-file-downloader">Téléchargeur de fichier par lien direct</a>, 100 % local.</p>
+      <p><b>Votre lien part au service choisi seulement au clic.</b> Téléchargez uniquement du contenu dont vous avez les droits.</p>
+      <p>Fichier direct (.mp4, .mp3…) ? <a href="#direct-file-downloader">Téléchargeur par lien direct</a>, 100 % local.</p>
     </div>
   </div>
 </div>`;

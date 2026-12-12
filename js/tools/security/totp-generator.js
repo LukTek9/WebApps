@@ -14,7 +14,7 @@ const CONTENT = `
         <label class="security-tools__field">Période<select data-period><option value="30">30 secondes</option><option value="60">60 secondes</option></select></label>
       </div>
       <div class="security-tools__actions"><button class="btn-secondary" data-action="copy" type="button">Copier le code</button><button class="btn-secondary" data-action="download" type="button">Télécharger le code</button></div>
-      <p class="security-tools__hint">Le secret ne quitte jamais cette page. Ne le partagez pas et ne téléchargez le code que sur un appareil de confiance.</p>
+      <p class="security-tools__hint">Le secret reste dans cette page : ne le partagez pas.</p>
     </section>
     <section class="security-tools__panel security-tools__totp-panel">
       <div class="security-tools__panel-heading"><div><h3>Code à usage unique</h3><p>Renouvellement automatique selon les paramètres choisis.</p></div></div>

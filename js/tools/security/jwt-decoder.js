@@ -11,7 +11,7 @@ const CONTENT = `
     <section class="security-tools__panel"><div class="security-tools__panel-heading"><h3>Charge utile</h3></div><pre class="security-tools__result" data-payload>—</pre></section>
     <section class="security-tools__panel"><div class="security-tools__panel-heading"><h3>Signature</h3></div><div class="security-tools__comparison" data-signature>En attente d’un jeton.</div></section>
   </div>
-  <p class="security-tools__hint">Décoder ne vérifie pas la signature. Ne faites pas confiance aux déclarations avant validation côté serveur avec une clé de confiance.</p>`;
+  <p class="security-tools__hint">Décoder ne vérifie pas la signature : validez côté serveur avant de vous y fier.</p>`;
 
 function decodeSegment(segment) {
   const normalized = segment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(segment.length / 4) * 4, '=');

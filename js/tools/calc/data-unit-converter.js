@@ -62,7 +62,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Unité</th><th scope="col">Valeur</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Décimal (SI) : 1 ko = 1 000 o. Binaire (CEI) : 1 Kio = 1 024 o. Les constructeurs de disques utilisent le décimal, les systèmes d’exploitation affichent souvent le binaire.</p>
+    <p class="security-tools__hint">Décimal : 1 ko = 1 000 o. Binaire : 1 Kio = 1 024 o (souvent affiché par les systèmes).</p>
   </section>`;
 
 function parseValue(text) {

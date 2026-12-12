@@ -747,7 +747,7 @@ function template(codecs) {
         <label class="scrrec-check"><input type="checkbox" id="lstream-mic"> Microphone</label>
       </div>
       <p class="scrrec-hint" id="lstream-limits" hidden></p>
-      <p class="scrrec-hint">Le débit max est un plafond : il baisse automatiquement si votre connexion ou celle du spectateur ne suit pas. Chaque spectateur consomme ce débit en envoi. « Illimité » : aucun plafond, seule votre connexion en envoi limite le débit.</p>
+      <p class="scrrec-hint">Plafond, réduit automatiquement si la connexion ne suit pas. Chaque spectateur consomme ce débit en envoi.</p>
     </div>
 
     <div class="scrrec-controls">
@@ -801,7 +801,7 @@ function template(codecs) {
   </section>
 
   <p class="scrrec-status status-muted" id="lstream-status" role="status"></p>
-  <p class="scrrec-hint">Pair à pair (WebRTC) : la vidéo va directement de votre navigateur à celui de votre ami, chiffrée. Seule la mise en relation passe par le serveur public PeerJS (connexion internet requise).</p>
+  <p class="scrrec-hint">Pair à pair chiffré (WebRTC), mise en relation via PeerJS. Internet requis.</p>
 </div>`;
 }
 

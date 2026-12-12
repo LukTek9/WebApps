@@ -282,7 +282,7 @@ function renderWork() {
           <label class="pdfprot-check"><input type="checkbox" id="pdfprot-p-print" checked /> Autoriser l'impression</label>
           <label class="pdfprot-check"><input type="checkbox" id="pdfprot-p-copy" checked /> Autoriser la copie du contenu</label>
           <label class="pdfprot-check"><input type="checkbox" id="pdfprot-p-modify" /> Autoriser la modification</label>
-          <span class="pdfprot-hint">Les restrictions sont respectées par la plupart des lecteurs PDF, mais seul le mot de passe d'ouverture garantit la confidentialité.</span>
+          <span class="pdfprot-hint">Seul le mot de passe d'ouverture garantit la confidentialité.</span>
         </fieldset>
       </div>
       <div class="pdfprot-bar" id="pdfprot-bar"><i></i></div>

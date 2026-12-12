@@ -629,7 +629,7 @@ const TEMPLATE = `
       <legend>Mode d'export</legend>
       <label class="vidtrim-mode">
         <input type="radio" name="vidtrim-mode" value="copy" class="vidtrim-ctl" checked>
-        <span><b>Rapide sans perte</b><small>Copie des flux (-c copy), sans ré-encodage. La coupe est alignée sur l'image clé précédente : le début peut être décalé de quelques secondes.</small></span>
+        <span><b>Rapide sans perte</b><small>Sans ré-encodage : le début s'aligne sur l'image clé précédente (quelques secondes d'écart).</small></span>
       </label>
       <label class="vidtrim-mode">
         <input type="radio" name="vidtrim-mode" value="encode" class="vidtrim-ctl">

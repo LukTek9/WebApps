@@ -8,7 +8,7 @@
  *   qui restent dépendants du réseau.
  * Publier une nouvelle version du site : incrémenter VERSION (les anciens caches sont supprimés).
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = `webapp-tools-${VERSION}`;
 
 const SHELL = [

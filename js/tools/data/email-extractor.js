@@ -46,7 +46,7 @@ const CONTENT = `
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">#</th><th scope="col">Adresse</th><th scope="col">Identifiant</th><th scope="col">Domaine</th></tr></thead><tbody data-body></tbody></table>
     </div>
     <p class="security-tools__hint" data-limit hidden></p>
-    <p class="security-tools__hint">Extraction par motif : une adresse détectée n’est pas forcément valide ni active. Respectez le RGPD et la législation sur la prospection.</p>
+    <p class="security-tools__hint">Une adresse détectée n’est pas forcément valide. Respectez le RGPD.</p>
   </section>`;
 
 function extract() {

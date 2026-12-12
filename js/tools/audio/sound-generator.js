@@ -671,7 +671,7 @@ function buildTemplate() {
       <div class="sndgen-chips" role="group" aria-label="Préréglages d'ondes cérébrales">${bandChips}</div>
       <p class="sndgen-hint" id="sndgen-band-desc"></p>
       <p class="sndgen-hint" id="sndgen-lr"></p>
-      <p class="sndgen-note"><i data-lucide="headphones"></i> Casque stéréo obligatoire : chaque oreille doit recevoir sa propre fréquence, sinon l'effet disparaît. Usage de bien-être, sans effet thérapeutique garanti.</p>
+      <p class="sndgen-note"><i data-lucide="headphones"></i> Casque stéréo obligatoire. Bien-être, sans effet thérapeutique garanti.</p>
     </div>
   </div>
 

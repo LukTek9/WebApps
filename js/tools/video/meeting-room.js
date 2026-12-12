@@ -1416,7 +1416,7 @@ function clearChat() {
 function readyMsg() {
   if (!s.ready) return s.unsupportedMsg;
   return s.role === 'host'
-    ? 'Réglez la réunion puis créez-la : un code à partager sera créé.'
+    ? 'Créez la réunion : un code à partager sera généré.'
     : 'Saisissez le code de la réunion reçu de l\'hôte.';
 }
 
@@ -1529,9 +1529,16 @@ const CONTENT = `
 
   <section class="meet-pane" data-pane="host">
     <div class="scrrec-panel">
-      <label class="scrrec-field">Votre nom
-        <input type="text" class="meet-input" data-host-name maxlength="${NAME_MAX}" autocomplete="name" placeholder="Hôte">
-      </label>
+      <div class="scrrec-field meet-span">Votre nom
+        <div class="meet-row">
+          <input type="text" class="meet-input" data-host-name maxlength="${NAME_MAX}" autocomplete="name" placeholder="Hôte" aria-label="Votre nom">
+          <button class="btn-primary" type="button" data-action="create"><i data-lucide="video"></i> Créer la réunion</button>
+        </div>
+      </div>
+    </div>
+    <details class="meet-options">
+      <summary><i data-lucide="sliders-horizontal"></i> Options</summary>
+      <div class="scrrec-panel">
       <label class="scrrec-field">Participants max (vous compris)
         <input type="number" class="meet-input" data-max min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" value="4" inputmode="numeric">
       </label>
@@ -1552,11 +1559,9 @@ const CONTENT = `
         <label class="scrrec-check"><input type="checkbox" data-host-mic> Mon micro activé à l'ouverture</label>
         <label class="scrrec-check"><input type="checkbox" data-host-cam> Ma webcam activée à l'ouverture</label>
       </div>
-      <p class="scrrec-hint">Sans prénom ni nom demandé, les participants s'appellent « Participant 1 », « Participant 2 »… Obligatoire : l'accès au micro ou à la webcam doit être accordé pour entrer ; chacun peut ensuite le couper. Chaque participant envoie sa vidéo à tous les autres : au-delà de 6 personnes, la connexion de chacun doit suivre.</p>
-    </div>
-    <div class="scrrec-controls">
-      <button class="btn-primary" type="button" data-action="create"><i data-lucide="video"></i> Créer la réunion</button>
-    </div>
+      <p class="scrrec-hint">Sans nom demandé : « Participant 1 », « Participant 2 »… Au-delà de 6 personnes, la connexion doit suivre.</p>
+      </div>
+    </details>
   </section>
 
   <section class="meet-pane" data-pane="guest" hidden>
@@ -1601,8 +1606,9 @@ const CONTENT = `
           <button class="scrrec-mode" type="button" data-toggle="screen" aria-pressed="false"></button>
           <button class="btn-secondary meet-leave" type="button" data-action="leave"></button>
           <button class="btn-primary" type="button" data-action="new" hidden><i data-lucide="rotate-ccw"></i> Nouvelle réunion</button>
+          <button class="btn-secondary meet-help-btn" type="button" popovertarget="meet-help" aria-label="Aide : régler le son d'un participant" title="Régler le son d'un participant"><i data-lucide="circle-help"></i></button>
         </div>
-        <p class="scrrec-hint">Clic droit sur un participant (vignette ou liste), ou Maj+F10 au clavier : couper son son ou régler son volume de 0 à 200 %, pour vous seulement.</p>
+        <p class="meet-pop" id="meet-help" popover>Clic droit (ou Maj+F10) sur un participant : couper son son ou régler son volume, pour vous seulement.</p>
       </div>
       <aside class="meet-side" data-chat-zone>
         <details class="meet-people-box" open>
@@ -1623,7 +1629,7 @@ const CONTENT = `
             <button class="btn-primary" type="button" data-action="send"><i data-lucide="send"></i> Envoyer</button>
           </div>
         </div>
-        <p class="scrrec-hint">Glissez des fichiers ici pour les envoyer. Chacun les reçoit directement de l'expéditeur, qui doit rester dans la réunion.</p>
+        <p class="scrrec-hint">Glissez des fichiers ici ; restez connecté pendant l'envoi.</p>
       </aside>
     </div>
   </section>
@@ -1644,7 +1650,7 @@ const CONTENT = `
     </header>
     <div class="file-preview__body" data-preview-body></div>
   </dialog>
-  <p class="scrrec-hint">Pair à pair (WebRTC) : sons, images et fichiers vont directement d'un navigateur à l'autre, chiffrés. Seule la mise en relation passe par le serveur public PeerJS (connexion internet requise) ; l'hôte relaie le chat et doit rester connecté.</p>
+  <p class="scrrec-hint meet-foot"><i data-lucide="lock"></i> Pair à pair chiffré (WebRTC), mise en relation via PeerJS. Internet requis, l'hôte reste connecté.</p>
 </div>`;
 
 /* ==========================================================================

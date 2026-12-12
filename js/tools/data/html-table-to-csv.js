@@ -42,7 +42,7 @@ const CONTENT = `
       <table class="data-tools__table" data-table hidden><tbody data-body></tbody></table>
     </div>
     <p class="security-tools__hint" data-limit hidden></p>
-    <p class="security-tools__hint">Le HTML est analysé dans un document inerte : aucun script n’est exécuté et rien n’est envoyé. Les cellules fusionnées (colspan / rowspan) sont dépliées.</p>
+    <p class="security-tools__hint">Analyse locale, aucun script exécuté. Cellules fusionnées dépliées.</p>
   </section>`;
 
 function cleanText(node, trim) {

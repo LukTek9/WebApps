@@ -6,7 +6,7 @@ let report = [];
 const CONTENT = `
   <section class="security-tools__panel">
     <div class="security-tools__actions"><button class="btn-primary" data-action="refresh" type="button">Actualiser les informations</button><button class="btn-secondary" data-action="copy" type="button">Copier le rapport</button><button class="btn-secondary" data-action="download" type="button">Télécharger le rapport</button></div>
-    <p class="security-tools__hint">Informations fournies par le navigateur ; certaines données matérielles peuvent être masquées pour protéger la vie privée.</p>
+    <p class="security-tools__hint">Données fournies par le navigateur ; certaines peuvent être masquées.</p>
     <div class="security-tools__stats" data-info></div>
   </section>`;
 

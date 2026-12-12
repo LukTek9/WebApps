@@ -53,7 +53,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Objectif</th><th scope="col">Calories / jour</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Résultats indicatifs (formule de Mifflin-St Jeor, classification OMS pour adultes). L’IMC ne distingue pas muscle et graisse et ne convient pas aux enfants, aux femmes enceintes ni aux sportifs de haut niveau. Ceci ne remplace pas un avis médical ou diététique.</p>
+    <p class="security-tools__hint">Indicatif (Mifflin-St Jeor, OMS) : adultes, hors grossesse et sportifs. Ne remplace pas un avis médical.</p>
   </section>`;
 
 function number(text, label, min, max) {

@@ -101,7 +101,7 @@ const CONTENT = `
     <div class="security-tools__panel-heading"><div><h3>Aperçu du diagramme</h3><p data-summary>Saisissez du code Mermaid ou choisissez un exemple.</p></div></div>
     <div class="data-tools__table-wrap" data-preview role="img" aria-label="Aperçu du diagramme Mermaid"></div>
     <p class="security-tools__hint" data-error hidden></p>
-    <p class="security-tools__hint">La bibliothèque Mermaid est chargée à la demande depuis un CDN public (bascule automatique sur des sources de secours). Le code de votre diagramme n’est jamais envoyé.</p>
+    <p class="security-tools__hint">Mermaid est chargé depuis un CDN ; votre diagramme n’est jamais envoyé.</p>
   </section>`;
 
 function loadMermaid() {

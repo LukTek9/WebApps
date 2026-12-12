@@ -16,7 +16,7 @@ const CONTENT = `
         </label>
       </div>
       <div class="security-tools__stats" data-summary></div>
-      <p class="security-tools__hint">Le fichier est découpé par tranches sans être chargé intégralement en mémoire. Chaque partie peut être téléchargée séparément.</p>
+      <p class="security-tools__hint">Découpe par tranches, sans charger tout le fichier en mémoire.</p>
       <div class="security-tools__actions">
         <button class="btn-secondary" data-action="copy" type="button" disabled>Copier le manifeste</button>
         <button class="btn-secondary" data-action="manifest" type="button" disabled>Télécharger le manifeste</button>

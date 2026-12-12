@@ -13,7 +13,7 @@ const CONTENT = `
         <label class="security-tools__field">Taux annuel (%)<input data-rate type="text" inputmode="decimal" value="3.5"></label>
         <label class="security-tools__field">Durée (années)<input data-years type="text" inputmode="decimal" value="20"></label>
       </div>
-      <p class="security-tools__hint">Estimation à taux fixe, avec échéances mensuelles constantes; hors assurance, frais, taxes et autres conditions contractuelles.</p>
+      <p class="security-tools__hint">Estimation à taux fixe, mensualités constantes ; hors assurance, frais et taxes.</p>
     </section>
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Simulation du prêt</h3><p>Le tableau présente les douze premières échéances et la dernière.</p></div></div>

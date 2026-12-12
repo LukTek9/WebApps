@@ -22,7 +22,7 @@ const CONTENT = `
         <label class="security-tools__field">Base d’entrée<select data-from>${baseOptions}</select></label>
         <label class="security-tools__field">Base de sortie<select data-to>${baseOptions}</select></label>
       </div>
-      <p class="security-tools__hint" id="base-hint">Utilisez les chiffres 0–9 puis les lettres A–Z pour les bases supérieures à 10. Les préfixes 0b, 0o et 0x correspondants sont facultatifs.</p>
+      <p class="security-tools__hint" id="base-hint">Chiffres 0–9 puis lettres A–Z au-delà de la base 10. Préfixes 0b, 0o, 0x facultatifs.</p>
     </section>
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Conversion exacte</h3><p>La représentation interne utilise les entiers BigInt; aucune précision n’est perdue.</p></div></div>

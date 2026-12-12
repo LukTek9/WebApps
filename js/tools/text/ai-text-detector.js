@@ -24,7 +24,7 @@ let state;
 
 const TEMPLATE = `
 <section class="text-tools text-check">
-  <p class="text-tools__notice is-danger" role="note"><i data-lucide="triangle-alert"></i><span><strong>Résultat indicatif, non fiable.</strong> Ce score repose sur des statistiques simples, sans modèle de langage. Il se trompe souvent dans les deux sens (textes formels, scolaires, traduits ou écrits par des non-natifs). Il ne prouve jamais qu'un texte a été écrit par une IA : ne l'utilisez pas pour accuser ou sanctionner quelqu'un.</span></p>
+  <p class="text-tools__notice is-danger" role="note"><i data-lucide="triangle-alert"></i><span><strong>Indicatif, souvent faux.</strong> Statistiques simples, sans IA : ne l'utilisez jamais pour accuser quelqu'un.</span></p>
   <label class="tool-field">Texte à analyser<textarea class="tool-textarea text-tools__editor" data-text rows="10" placeholder="Collez un texte d'au moins ${MIN_WORDS} mots…"></textarea></label>
   ${createDropzone({ id: 'file', title: 'Glissez-déposez un fichier texte ici', hint: 'ou cliquez pour parcourir · .txt, .md', accept: '.txt,.md,text/plain,text/markdown', label: 'Importer un fichier texte' })}
   <div class="text-check__layout">

@@ -10,7 +10,7 @@ const CONTENT = `
     <section class="security-tools__panel">
       <label class="security-tools__field">Type de clé<select data-algorithm><option value="rsa2048">RSA-OAEP · 2048 bits</option><option value="rsa4096">RSA-OAEP · 4096 bits</option><option value="ecdsa">ECDSA · courbe P-256</option></select></label>
       <div class="security-tools__actions"><button class="btn-primary" data-action="generate" type="button">Générer une paire de clés</button></div>
-      <p class="security-tools__hint">Les clés sont générées et restent dans cette page. La clé privée exportée n’est pas chiffrée : conservez-la dans un emplacement protégé.</p>
+      <p class="security-tools__hint">Clés générées localement. La clé privée exportée n’est pas chiffrée : protégez-la.</p>
       <div class="security-tools__stats" data-meta><article class="security-tools__stat"><span>Algorithme</span><strong>RSA-OAEP 2048</strong></article><article class="security-tools__stat"><span>État</span><strong>En attente</strong></article></div>
     </section>
     <section class="security-tools__panel"><div class="security-tools__panel-heading"><div><h3>Clé publique</h3><p>Format PEM · SPKI</p></div></div>

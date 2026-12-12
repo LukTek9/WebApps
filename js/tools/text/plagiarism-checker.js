@@ -12,7 +12,7 @@ let state;
 
 const TEMPLATE = `
 <section class="text-tools text-check">
-  <p class="text-tools__notice" role="note"><i data-lucide="info"></i><span><strong>Comparaison locale uniquement.</strong> Aucune recherche sur Internet ni dans une base de documents : l'outil compare votre texte aux sources que vous ajoutez ci-dessous et signale les passages répétés dans le texte lui-même. Un score faible veut seulement dire qu'aucun passage commun n'a été trouvé avec ces sources.</span></p>
+  <p class="text-tools__notice" role="note"><i data-lucide="info"></i><span><strong>Comparaison locale :</strong> seulement avec les sources ajoutées ci-dessous, sans recherche Internet.</span></p>
   <label class="tool-field">Texte à vérifier<textarea class="tool-textarea text-tools__editor" data-main rows="9" placeholder="Collez le texte à analyser…"></textarea></label>
   <section class="tool-panel">
     <header class="text-tools__section-head"><div><h3>Sources à comparer</h3><p>Collez un ou plusieurs textes de référence, ou importez des fichiers (jusqu'à ${MAX_SOURCES}).</p></div></header>

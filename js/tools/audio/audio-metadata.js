@@ -542,7 +542,7 @@ const TEMPLATE = `
         <datalist id="audtag-genres">${GENRES.map((g) => `<option value="${g}">`).join('')}</datalist>
       </div>
     </div>
-    <p class="audtag-note"><i data-lucide="info"></i> Écriture en ID3v2.3 : seuls ces champs sont conservés (les autres trames, ex. paroles, sont retirées). L'audio n'est ni ré-encodé ni modifié.</p>
+    <p class="audtag-note"><i data-lucide="info"></i> ID3v2.3 : seuls ces champs sont gardés (paroles, etc. retirées). L'audio n'est pas modifié.</p>
   </div>
 
   <div>

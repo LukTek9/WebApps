@@ -45,7 +45,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Ordre</th><th scope="col">Nom</th><th scope="col">Taille</th><th scope="col">Type</th><th scope="col">Actions</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Le mode binaire convient aux archives découpées (.part, .001) et aux fichiers identiques. Pour les PDF, images ou vidéos, utilisez l’outil dédié du même format.</p>
+    <p class="security-tools__hint">Mode binaire : archives découpées (.part, .001). Pour PDF, images ou vidéos : outil dédié.</p>
   </section>`;
 
 function formatSize(bytes) {

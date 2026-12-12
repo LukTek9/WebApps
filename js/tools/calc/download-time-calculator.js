@@ -60,7 +60,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Connexion</th><th scope="col">Durée</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Estimation théorique : le débit réel varie selon le serveur, le Wi-Fi, la congestion et le protocole. Le rendement (90 % par défaut) tient compte de l’overhead réseau (TCP/IP, chiffrement).</p>
+    <p class="security-tools__hint">Estimation : le débit réel varie. Le rendement couvre la surcharge réseau (TCP/IP, chiffrement).</p>
   </section>`;
 
 function number(text, label, min, max) {

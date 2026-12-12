@@ -40,7 +40,7 @@ const CONTENT = `
     <div class="data-tools__table-wrap">
       <table class="data-tools__table" data-table hidden><thead><tr><th scope="col">Taux</th><th scope="col">Total HT</th><th scope="col">TVA</th><th scope="col">Total TTC</th></tr></thead><tbody data-body></tbody></table>
     </div>
-    <p class="security-tools__hint">Calcul indicatif arrondi au centime. Les taux proposés sont ceux de la France métropolitaine; utilisez « Autre taux » pour un autre pays. Vérifiez auprès de votre comptable pour vos obligations déclaratives.</p>
+    <p class="security-tools__hint">Indicatif, arrondi au centime. Taux de France métropolitaine ; « Autre taux » pour un autre pays.</p>
   </section>`;
 
 function number(text, label, { min = 0, max = Infinity, allowEmpty = false } = {}) {

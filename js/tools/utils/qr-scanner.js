@@ -18,7 +18,7 @@ const CONTENT = `
       ${createDropzone({ id: 'image', title: 'Glissez-déposez une image QR ici', hint: 'ou cliquez pour parcourir · PNG, JPEG, WebP…', accept: 'image/*', label: 'Choisir une image QR' })}
       <div class="security-tools__actions"><button class="btn-primary" data-action="camera-start" type="button">Démarrer la caméra</button><button class="btn-secondary" data-action="camera-stop" type="button" disabled>Arrêter la caméra</button></div>
       <div class="utility-tools__scanner-stage"><img data-preview alt="Aperçu de l’image sélectionnée" hidden><video data-video playsinline muted hidden></video></div>
-      <p class="security-tools__hint">Le décodage utilise l’API BarcodeDetector du navigateur, ou jsQR (chargé à la demande) si elle est absente. La caméra nécessite votre autorisation et une connexion sécurisée (HTTPS ou localhost).</p>
+      <p class="security-tools__hint">Décodage local. La caméra demande votre accord et HTTPS (ou localhost).</p>
     </section>
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Contenu détecté</h3><p>Un QR peut contenir un lien, du texte ou d’autres données.</p></div></div>

@@ -961,7 +961,7 @@ const TEMPLATE = `
           <option value="circle">Cercle</option>
         </select>
       </label>
-      <p class="scrrec-hint">Astuce : partagez un écran ou une fenêtre (pas cet onglet). Si l'onglet est masqué pendant l'enregistrement, la composition continue via un minuteur de secours.</p>
+      <p class="scrrec-hint">Astuce : partagez un écran ou une fenêtre, pas cet onglet.</p>
     </div>
 
     <label class="scrrec-field">Qualité
@@ -977,7 +977,7 @@ const TEMPLATE = `
       <label class="scrrec-check" title="Chrome / Edge uniquement : choisissez « Onglet » (ou « Écran entier ») et cochez « Partager l'audio » dans la fenêtre du navigateur. Non pris en charge par Firefox."><input type="checkbox" id="scrrec-sys"> Audio système / onglet (si disponible)</label>
       <label class="scrrec-check"><input type="checkbox" id="scrrec-countdown" checked> Compte à rebours de 3 s</label>
     </div>
-    <p class="scrrec-hint">Audio système : Chrome / Edge uniquement. Dans la fenêtre de partage, choisissez « Onglet » (ou « Écran entier ») et cochez « Partager l'audio ». Firefox ne le prend pas en charge.</p>
+    <p class="scrrec-hint">Audio système (Chrome / Edge) : cochez « Partager l'audio » dans la fenêtre de partage.</p>
   </div>
 
   <div class="scrrec-stage" id="scrrec-stage">

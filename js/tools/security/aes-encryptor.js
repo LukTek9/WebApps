@@ -12,7 +12,7 @@ const CONTENT = `
       </div>
       <label class="security-tools__field" data-input-label>Texte à chiffrer<textarea class="tool-textarea security-tools__textarea" data-input rows="7" placeholder="Saisissez le texte à protéger…"></textarea></label>
       <div class="security-tools__actions"><button class="btn-primary" data-action="run" type="button">Lancer le chiffrement</button><button class="btn-secondary" data-action="copy" type="button">Copier le résultat</button><button class="btn-secondary" data-action="download" type="button">Télécharger le résultat</button></div>
-      <p class="security-tools__hint">AES-256-GCM · dérivation PBKDF2-SHA-256 (310 000 itérations). Gardez votre phrase secrète : elle ne peut pas être récupérée.</p>
+      <p class="security-tools__hint">AES-256-GCM · dérivation PBKDF2-SHA-256 (310 000 itérations). Phrase secrète perdue, données perdues.</p>
     </section>
     <section class="security-tools__panel">
       <div class="security-tools__panel-heading"><div><h3>Résultat</h3><p data-result-meta>Prêt à traiter localement.</p></div></div>

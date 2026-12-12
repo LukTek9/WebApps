@@ -136,7 +136,7 @@ const TEMPLATE = `
       <button class="btn-primary" id="dfdl-go" type="submit"><i data-lucide="download"></i> Télécharger</button>
       <button class="btn-secondary" id="dfdl-cancel" type="button" hidden>Annuler</button>
     </div>
-    <p class="lnkdl-platform" id="dfdl-help">Formats courants : MP4, WEBM, MOV, MP3, M4A, WAV, OGG, FLAC. Le fichier passe directement du serveur à votre navigateur.</p>
+    <p class="lnkdl-platform" id="dfdl-help">MP4, WEBM, MOV, MP3, M4A, WAV, OGG, FLAC… Transfert direct du serveur à votre navigateur.</p>
     <div class="dfdl-bar" id="dfdl-bar" role="progressbar" aria-label="Progression du téléchargement" aria-valuemin="0" aria-valuemax="100"><i></i></div>
     <p class="dfdl-status status-muted" id="dfdl-status" role="status" aria-live="polite">Collez un lien direct pour commencer.</p>
   </form>
@@ -154,7 +154,7 @@ const TEMPLATE = `
   </div>
   <div class="lnkdl-notice" role="note">
     <i data-lucide="shield-check"></i>
-    <div><p>Seul un lien direct vers un fichier fonctionne ici. Pour YouTube ou les réseaux sociaux, utilisez le <a href="#link-downloader">Téléchargeur vidéo par lien</a>. Téléchargez uniquement du contenu dont vous avez les droits.</p></div>
+    <div><p>Liens directs uniquement (YouTube, réseaux : <a href="#link-downloader">Téléchargeur vidéo par lien</a>). Contenu dont vous avez les droits.</p></div>
   </div>
 </div>`;
 

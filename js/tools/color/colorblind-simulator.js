@@ -27,7 +27,7 @@ const CONTENT = `
     <section class="security-tools__panel">
       ${createDropzone({ id: 'image', title: 'Glissez-déposez une image ici', hint: 'ou cliquez pour parcourir · PNG, JPEG, WebP…', accept: 'image/*', label: 'Choisir une image à simuler' })}
       <label class="security-tools__field">Type de perception<select data-mode><option value="protanopia">Protanopie</option><option value="deuteranopia">Deutéranopie</option><option value="tritanopia">Tritanopie</option><option value="achromatopsia">Achromatopsie</option></select></label>
-      <p class="security-tools__hint">L’image est traitée uniquement dans votre navigateur. La simulation est indicative et ne remplace pas un test de vision professionnel.</p>
+      <p class="security-tools__hint">Traitement local. Simulation indicative, pas un test de vision.</p>
       <div class="security-tools__actions"><button class="btn-secondary" data-action="copy" type="button" disabled>Copier le rapport</button><button class="btn-secondary" data-action="download" type="button" disabled>Télécharger l’image</button></div>
     </section>
     <section class="security-tools__panel">
