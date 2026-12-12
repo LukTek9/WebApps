@@ -1,0 +1,76 @@
+/* ==========================================================================
+   Contraste (WCAG AA) : variantes "encre" (texte sur fond clair) et "fill" (fond
+   portant du texte blanc) derivees des couleurs de categorie, qui sont trop
+   claires (cyan, jaune, lime...) pour ces deux usages.
+   ========================================================================== */
+:root {
+  --ink-base: #14110f;
+  --color-success: #1a7a35;
+  --accent-ink: color-mix(in srgb, var(--theme-accent) 50%, var(--ink-base));
+  --accent-fill: color-mix(in srgb, var(--theme-accent) 50%, var(--ink-base));
+  --accent-fill-hover: color-mix(in srgb, var(--theme-accent) 40%, var(--ink-base));
+  --cat-pdf-fill: color-mix(in srgb, var(--cat-pdf) 50%, var(--ink-base));
+  --cat-audio-fill: color-mix(in srgb, var(--cat-audio) 50%, var(--ink-base));
+  --cat-video-fill: color-mix(in srgb, var(--cat-video) 50%, var(--ink-base));
+  --cat-utility-fill: color-mix(in srgb, var(--cat-utility) 50%, var(--ink-base));
+  --cat-audio-ink: var(--cat-audio-fill);
+}
+.btn-primary { background: var(--accent-fill); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.tools-empty__reset { background: var(--accent-fill); }
+.tool-badge,
+.text-tools__eyebrow,
+.dev-tools__eyebrow,
+.security-tools__totp-code,
+.security-tools__stat strong,
+.text-tools__stats .tool-stat-card strong,
+.calc-tools__answer,
+.utility-tools__timer,
+.text-tools__tabs .is-active,
+.meet-suggest__item.is-active { color: var(--accent-ink); }
+.metro-bpm-big { color: var(--cat-audio-ink); }
+.bgr-seg-btn[aria-pressed=true] { background: var(--color-primary); }
+/* Dans un outil, la couleur primaire doit rester lisible avec du texte blanc ET comme texte sur fond clair */
+.workspace {
+  --color-primary: var(--accent-fill);
+  --color-primary-hover: var(--accent-fill-hover);
+  --primary: var(--accent-fill);
+  --accent: var(--accent-fill);
+}
+.workspace .btn,
+.workspace .btn-primary,
+.tools-empty__reset { background: var(--accent-fill); }
+.workspace .btn:hover:not(:disabled),
+.workspace .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+:root { --color-error: #c5271d; }
+.workspace .btn-secondary.is-active { color: var(--accent-ink); }
+/* Puces de catégories (active, courante, survolée) : encre foncée dérivée de la couleur de la puce,
+   >= 4,5:1 sur leur fond teinté même pour les couleurs claires (jaune, citron vert, cyan) */
+.filter-btn:hover,
+.filter-btn:focus-visible,
+.filter-btn.is-active,
+.filter-btn.is-current:not(.is-active) { color: color-mix(in srgb, var(--filter-color) 45%, var(--ink-base)); }
+
+/* Cibles tactiles >= 44px sans changer le rendu : zone cliquable etendue par pseudo-element */
+.filters-arrow::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
+@media (max-width: 900px) { .filters-arrow::after { inset: -8px; } }
+
+/* Écran tactile (pointeur principal grossier) : plancher de 44 px sur tous les contrôles (WCAG 2.5.5).
+   À la souris, les tailles d'origine restent (toutes >= 24 px, WCAG 2.5.8). !important : plancher qui
+   doit primer sur les hauteurs fixes des composants (puces, onglets, curseurs, sélecteurs de couleur). */
+@media (pointer: coarse) {
+  button:not(.sr-only),
+  select,
+  summary,
+  [role="button"],
+  [role="tab"],
+  input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"]) { min-height: 44px !important; }
+  /* Case à cocher et bouton radio : case agrandie, la ligne de libellé (cliquable) fait 44 px */
+  input:is([type="checkbox"], [type="radio"]) { width: 24px !important; height: 24px !important; vertical-align: middle; }
+  label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }
+}
+
+/* Le bouton "remonter" (fixe, a droite) ne doit pas masquer le compteur de resultats */
+@media (min-width: 641px) and (max-width: 1300px) {
+  .catalog__heading .catalog__count { margin-right: 3.75rem; }
+}

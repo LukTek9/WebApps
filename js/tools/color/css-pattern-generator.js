@@ -10,9 +10,9 @@ const CONTENT = `
       <label class="security-tools__field">Motif<select data-pattern><option value="stripes">Rayures</option><option value="dots">Points</option><option value="grid">Grille</option><option value="checker">Damier</option></select></label>
       <label class="security-tools__field">Couleur du motif<input data-foreground type="color"></label>
       <label class="security-tools__field">Couleur de fond<input data-background type="color"></label>
-      <label class="security-tools__field">Espacement · <output data-value="spacing">24 px</output><input data-spacing type="range" min="16" max="80" value="24"></label>
-      <label class="security-tools__field">Épaisseur · <output data-value="thickness">2 px</output><input data-thickness type="range" min="1" max="12" value="2"></label>
-      <label class="security-tools__field" data-angle-field>Angle · <output data-value="angle">45°</output><input data-angle type="range" min="0" max="180" value="45"></label>
+      <label class="security-tools__field">Espacement · <output data-value="spacing">24 px</output><input data-spacing type="range" aria-label="Espacement" min="16" max="80" value="24"></label>
+      <label class="security-tools__field">Épaisseur · <output data-value="thickness">2 px</output><input data-thickness type="range" aria-label="Épaisseur" min="1" max="12" value="2"></label>
+      <label class="security-tools__field" data-angle-field>Angle · <output data-value="angle">45°</output><input data-angle type="range" aria-label="Angle" min="0" max="180" value="45"></label>
       <div class="security-tools__actions"><button class="btn-secondary" data-action="copy" type="button">Copier le CSS</button><button class="btn-secondary" data-action="download" type="button">Télécharger le CSS</button></div>
     </section>
     <section class="security-tools__panel">

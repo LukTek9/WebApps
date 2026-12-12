@@ -1,0 +1,64 @@
+/* tools/data.css — Styles des outils de la catégorie « data ». */
+
+/* ===== Outils données et fichiers ===== */
+.data-tools__table-wrap { width: 100%; overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.data-tools__table { width: 100%; border-collapse: collapse; color: var(--color-text); font-size: var(--font-size-sm); }
+.data-tools__table th,
+.data-tools__table td { padding: var(--space-3); border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: top; }
+.data-tools__table th { background: var(--color-surface-alt); font-weight: var(--font-weight-bold); }
+.data-tools__table tr:last-child > * { border-bottom: 0; }
+.data-tools__sort { width: 100%; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; font-weight: inherit; text-align: left; cursor: pointer; }
+.data-tools__sort:hover { color: var(--theme-accent); }
+.data-tools__part { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); align-items: center; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-alt); }
+.data-tools__part > div { display: grid; gap: var(--space-1); min-width: 0; }
+.data-tools__part span { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.data-tools__part code { grid-column: 1 / -1; overflow-wrap: anywhere; color: var(--theme-accent); font-size: var(--font-size-sm); }
+.data-tools__parts { display: grid; gap: var(--space-3); max-height: 34rem; overflow: auto; }
+
+/* ===== Outil : Compresseur de fichiers (.fcmp*) — token catégorie : --theme-accent (Données), zone de dépôt = .dropzone ===== */
+.fcmp { display: flex; flex-direction: column; gap: 16px; font-family: var(--font-family); color: var(--color-text); }
+.fcmp-bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.fcmp-opt { display: flex; flex-direction: column; gap: 6px; font-size: .9rem; }
+.fcmp-opt select { padding: 9px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: inherit; font: inherit; }
+.fcmp-btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+.fcmp-btn:hover:not(:disabled) { filter: brightness(.96); }
+.fcmp-btn:disabled { opacity: .45; cursor: not-allowed; }
+.fcmp-btn.primary { background: var(--theme-accent); border-color: var(--theme-accent); color: var(--color-text-on-primary); }
+.fcmp-progress { height: 8px; border-radius: 99px; background: var(--color-border); overflow: hidden; }
+.fcmp-progress > div { height: 100%; width: 0; background: var(--theme-accent); transition: width .2s; }
+.fcmp-status { min-height: 1.2em; font-size: .9rem; }
+.fcmp-wrap { overflow-x: auto; }
+.fcmp table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.fcmp th, .fcmp td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--color-border); white-space: nowrap; }
+.fcmp td.name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.fcmp .gain { font-weight: 600; color: var(--color-success); }
+.fcmp .gain.none { color: inherit; opacity: .6; }
+.fcmp .icon-btn { padding: 4px 8px; }
+.fcmp-total { font-size: .9rem; opacity: .85; }
+.fcmp-row { cursor: pointer; }
+.fcmp-row.sel { background: color-mix(in srgb, var(--theme-accent) 8%, var(--color-surface-alt)); }
+.fcmp-viewer { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-alt); }
+.fcmp-viewer[hidden] { display: none; }
+.fcmp-vhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fcmp-vhead strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fcmp-badge { padding: 3px 10px; border-radius: 99px; font-weight: 700; font-size: .85rem; background: var(--color-success); color: var(--color-text-on-primary); }
+.fcmp-badge.none { background: var(--color-border); color: inherit; }
+.fcmp-cmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.fcmp-pane { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.fcmp-pane figcaption { font-size: .85rem; opacity: .85; }
+.fcmp-prev { height: 240px; display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-sm); border: 1px solid var(--color-border); }
+.fcmp-prev img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.fcmp-ph { display: flex; flex-direction: column; align-items: center; gap: 6px; opacity: .7; font-size: .85rem; }
+.fcmp-pre { margin: 0; width: 100%; height: 100%; overflow: auto; padding: 8px; box-sizing: border-box; font-size: .75rem; white-space: pre-wrap; word-break: break-all; background: var(--color-bg); text-align: left; }
+
+/* ===== Outil : Transfert de fichiers par code (.ftx-*, réutilise .security-tools__*, .data-tools__part, .fcmp-progress) — token : --theme-accent ===== */
+.ftx [hidden] { display: none; }
+.ftx .ftx-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.ftx .ftx-row > input { flex: 1; min-width: 10rem; }
+.ftx-share { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px dashed var(--theme-accent); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--theme-accent) 6%, var(--color-surface)); }
+.ftx-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: clamp(1.75rem, 6vw, 2.5rem); font-weight: var(--font-weight-bold); letter-spacing: 0.2em; color: var(--theme-accent); user-select: all; }
+.ftx .ftx-row > .ftx-code-input { flex: 0 1 12ch; min-width: 9ch; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: var(--font-size-xl); letter-spacing: 0.2em; text-transform: uppercase; }
+.ftx-file > div strong { overflow-wrap: anywhere; }
+.ftx-file .fcmp-progress { grid-column: 1 / -1; }
+.ftx .data-tools__parts:empty { display: none; }
+.ftx-file__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
