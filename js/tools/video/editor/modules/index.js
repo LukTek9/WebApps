@@ -12,4 +12,5 @@ export default [
 'audio',
 'montage-avance',
 'mouvement',
+'ia',
 ];
