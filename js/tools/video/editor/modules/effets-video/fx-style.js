@@ -1,6 +1,6 @@
 /** Grain, vignette, pixélisation, glitch, distorsions, stylisation. */
 import { R, S, C, K, centerParams } from './params.js';
-import { PM, GBLUR, HASH } from './glsl.js';
+import { PM, GBLUR, HASH, CONTENT } from './glsl.js';
 
 const MIRROR = 'vec2 mir(vec2 u) { return 1.0 - abs(1.0 - mod(u, 2.0)); }';
 
@@ -116,32 +116,34 @@ void main() {
   lens('pincement', 'Pincement', '-');
 
   api.effect({
-    id: 'miroir', name: 'Miroir', category: 'Distorsion',
+    id: 'miroir', name: 'Miroir', category: 'Distorsion', canvas: 'project',
     params: [S('side', 'Côté conservé', ['Gauche', 'Droite', 'Haut', 'Bas']), R('pos', 'Position de l’axe (%)', 0, 100, 50, 0.1)],
-    shader: `
+    // Axe placé dans l'image ; le reflet déborde dans les bandes noires quand il dépasse l'image.
+    shader: `${CONTENT}
 void main() {
-  vec2 uv = v_uv;
+  vec2 uv = toImg(v_uv);
   float p = u_pos * 0.01, pv = 1.0 - u_pos * 0.01;
   if (u_side < 0.5) { if (uv.x > p) uv.x = 2.0 * p - uv.x; }
   else if (u_side < 1.5) { if (uv.x < p) uv.x = 2.0 * p - uv.x; }
   else if (u_side < 2.5) { if (uv.y < pv) uv.y = 2.0 * pv - uv.y; }
   else { if (uv.y > pv) uv.y = 2.0 * pv - uv.y; }
-  outColor = texture(u_src, clamp(uv, 0.0, 1.0));
+  outColor = img(uv);
 }`,
   });
 
   api.effect({
-    id: 'kaleidoscope', name: 'Kaléidoscope', category: 'Distorsion',
+    id: 'kaleidoscope', name: 'Kaléidoscope', category: 'Distorsion', canvas: 'project',
     params: [R('segments', 'Segments', 2, 24, 6, 1), R('rotation', 'Rotation (°)', -180, 180, 0, 0.5), R('zoom', 'Zoom', 0.2, 4, 1), ...centerParams()],
-    shader: `${PM}${MIRROR}
+    // Remplit tout le cadre du projet, bandes noires comprises.
+    shader: `${PM}${MIRROR}${CONTENT}
 void main() {
-  vec2 c = ctr(u_cx, u_cy), p = (v_uv - c) * u_res;
+  vec2 R = imgRes(), c = ctr(u_cx, u_cy), p = (toImg(v_uv) - c) * R;
   float seg = 6.28318 / max(u_segments, 1.0);
   float a = atan(p.y, p.x) + radians(u_rotation);
   a = mod(a, seg);
   a = abs(a - seg * 0.5);
   vec2 q = length(p) / u_zoom * vec2(cos(a), sin(a));
-  outColor = texture(u_src, mir(c + q / u_res));
+  outColor = imgTex(mir(c + q / R));
 }`,
   });
 
@@ -219,13 +221,13 @@ void main() {
   });
 
   api.effect({
-    id: 'ombre-portee', name: 'Ombre portée', category: 'Stylisation',
+    id: 'ombre-portee', name: 'Ombre portée', category: 'Stylisation', canvas: 'project',
     params: [R('dx', 'Décalage X (%)', -30, 30, 3, 0.1), R('dy', 'Décalage Y (%)', -30, 30, 3, 0.1), R('blur', 'Flou (% de la hauteur)', 0, 15, 2, 0.1), R('opacity', 'Opacité', 0, 1, 0.6), K('color', 'Couleur', '#000000')],
-    shader: [`${PM}${GBLUR}
-vec4 sh(vec2 uv) { return vec4(0.0, 0.0, 0.0, texture(u_src, uv).a); }
+    // Réglages relatifs à l'image ; l'ombre s'étend dans les bandes noires du projet.
+    shader: [`${PM}${GBLUR}${CONTENT}
 void main() {
-  vec2 o = vec2(u_dx, -u_dy) * 0.01;
-  float r = max(u_blur * 0.01 * u_res.y, 0.0);
+  vec2 o = vec2(u_dx, -u_dy) * 0.01 * (u_content.zw - u_content.xy);
+  float r = max(u_blur * 0.01 * imgRes().y, 0.0);
   const int N = 24;
   vec2 st = vec2(r, 0.0) / float(N) / u_res;
   float acc = 0.0, ws = 0.0;
@@ -235,9 +237,9 @@ void main() {
   }
   outColor = vec4(0.0, 0.0, 0.0, acc / ws);
 }`,
-    `${PM}${GBLUR}
+    `${PM}${GBLUR}${CONTENT}
 void main() {
-  float r = max(u_blur * 0.01 * u_res.y, 0.0);
+  float r = max(u_blur * 0.01 * imgRes().y, 0.0);
   const int N = 24;
   vec2 st = vec2(0.0, r) / float(N) / u_res;
   float acc = 0.0, ws = 0.0;
