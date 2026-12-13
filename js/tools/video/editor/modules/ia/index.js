@@ -5,13 +5,17 @@
  */
 import { h, icon, refreshIcons, downloadBlob, fmtBytes, safeName, shortTime } from '../../core/util.js';
 import { IaRuntime, FUNCTIONS } from './runtime.js';
+import { installEngines, WHISPER, UPSCALE } from './engines.js';
 import {
-  defaultExt, SCHEMA_VERSION, transcribe, isolateSubject, smartCrop, denoise, restoreOriginalAudio, upscale, detectScenes, subtitlesToText,
+  defaultExt, SCHEMA_VERSION, transcribe, isolateSubject, smartCrop, denoise, restoreOriginalAudio, upscale, detectScenes, subtitlesToText, showSubtitles, squash,
 } from './features.js';
 
 /** Runtime d'un éditeur (créé à la demande : le panneau est monté avant les onMount). */
-export const rtOf = (editor) => (editor.ia ||= new IaRuntime(editor));
-const OPTS = { language: 'fr', mode: 'transparent', tight: 0.5, strength: 1, sensitivity: 0.4, split: false };
+export const rtOf = (editor) => {
+  if (!editor.ia) { editor.ia = new IaRuntime(editor); installEngines(editor.ia, { stt: OPTS.stt, upscale: OPTS.up }); }
+  return editor.ia;
+};
+const OPTS = { stt: 'quality', up: 'quality', language: 'fr', mode: 'transparent', tight: 0.5, strength: 1, sensitivity: 0.4, split: false };
 const opts = (editor) => (rtOf(editor).opts ||= { ...OPTS });
 
 const SUBJECT_SHADER = `
@@ -47,7 +51,9 @@ function range(value, min, max, step, onchange) {
 
 function cardOptions(fn, editor) {
   const o = opts(editor);
-  if (fn === 'transcribe') return [field('Langue', select(o.language, [['fr', 'Français'], ['en', 'Anglais'], ['es', 'Espagnol'], ['de', 'Allemand'], ['auto', 'Détection auto'], ], (v) => { o.language = v; }))];
+  const variant = (key, set, labels, fn2) => field('Modèle', select(o[key], Object.keys(set).map((k) => [k, `${labels[k]} — ${fmtBytes(set[k].model.size)}`]), (v) => { o[key] = v; rtOf(editor).register(fn2, set[v]); }));
+  if (fn === 'upscale') return [variant('up', UPSCALE, { quality: 'Haute qualité', fast: 'Rapide' }, 'upscale')];
+  if (fn === 'transcribe') return [variant('stt', WHISPER, { quality: 'Haute qualité', balanced: 'Équilibré', fast: 'Rapide' }, 'transcribe'), field('Langue', select(o.language, [['fr', 'Français'], ['en', 'Anglais'], ['es', 'Espagnol'], ['de', 'Allemand'], ['auto', 'Détection auto'], ], (v) => { o.language = v; }))];
   if (fn === 'segment') return [field('Arrière-plan', select(o.mode, [['transparent', 'Transparent'], ['color', 'Fond vert'], ['dim', 'Assombri']], (v) => { o.mode = v; }))];
   if (fn === 'detect') return [field('Cadrage serré', range(o.tight, 0.2, 0.9, 0.05, (v) => { o.tight = v; }))];
   if (fn === 'denoise') return [field('Force', range(o.strength, 0.1, 1, 0.05, (v) => { o.strength = v; }))];
@@ -89,7 +95,7 @@ function mountPanel(el, editor) {
     const busy = !!rt.job;
     for (const c of CARDS) {
       const st = rt.status(c.fn), model = rt.modelOf(c.fn);
-      infos.get(c.fn).textContent = st === 'local' ? 'Calcul local, aucun téléchargement.' : st === 'ready' ? `Modèle : ${model.name} (${fmtBytes(model.size)}), téléchargé avec votre accord.` : 'Modèle pas encore activé.';
+      infos.get(c.fn).textContent = st === 'local' ? 'Calcul local, aucun téléchargement.' : st === 'ready' ? `Modèle : ${model.name} (${fmtBytes(model.size)}), téléchargé une fois avec votre accord. Calcul sur cet appareil.` : 'Modèle pas encore activé.';
       buttons.get(c.fn).disabled = busy || st === 'missing';
     }
   };
@@ -108,7 +114,12 @@ function mountPanel(el, editor) {
         h('button', { type: 'button', class: 'btn-secondary ia-btn', 'aria-label': `Supprimer ${tr.name}`, onclick: () => editor.mutate('Supprimer les sous-titres', (p) => { p.ext.ia.subtitleTracks = p.ext.ia.subtitleTracks.filter((t) => t.id !== tr.id); }) }, 'Supprimer')),
       ...tr.cues.map((c) => {
         const input = h('input', { type: 'text', value: c.text, 'aria-label': `Sous-titre à ${shortTime(c.start)}` });
-        input.addEventListener('change', () => editor.mutate('Modifier un sous-titre', (p) => { p.ext.ia.subtitleTracks.find((t) => t.id === tr.id).cues.find((x) => x.id === c.id).text = input.value; }));
+        input.addEventListener('change', () => {
+          const n0 = editor.history.undoStack.length;
+          editor.mutate('Modifier un sous-titre', (p) => { p.ext.ia.subtitleTracks.find((t) => t.id === tr.id).cues.find((x) => x.id === c.id).text = input.value; });
+          showSubtitles(editor, editor.project.ext.ia.subtitleTracks.find((t) => t.id === tr.id));
+          squash(editor, n0, 'Modifier un sous-titre');
+        });
         return h('div', { class: 'ia-cue' }, h('button', { type: 'button', class: 'ia-cue__time', onclick: () => editor.seek(c.start) }, shortTime(c.start)), input);
       }))));
   };

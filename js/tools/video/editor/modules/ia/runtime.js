@@ -5,8 +5,9 @@
  *   { model: { id, name, url, size, ... }, create(bytes, { signal }) → engine }
  * Le modèle est déclaré au registre (api model) puis obtenu par editor.models.ensure : confirmation
  * explicite (nom + taille) avant CHAQUE téléchargement, mise en cache dans le navigateur ensuite.
- * Tant qu'aucun backend n'est branché pour une fonction, elle est « indisponible » (aucune URL réelle
- * n'est codée en dur dans cette version : voir README.md pour les modèles proposés).
+ * Un backend peut aussi porter `pack` (plusieurs fichiers vérifiés par SHA-256, voir assets.js) : ses
+ * fichiers sont alors obtenus par ensurePack (même confirmation, même cache, téléchargement annulable).
+ * Les vrais moteurs (engines.js) sont branchés au démarrage ; une fonction sans backend reste « indisponible ».
  *
  * Interfaces des moteurs (coordonnées normalisées 0..1, origine en haut à gauche) :
  *   transcribe : transcribe(pcm16k: Float32Array, { language, onProgress, signal }) → [{ start, end, text }] (secondes)
@@ -16,6 +17,7 @@
  *   upscale    : { scale }, upscale(frame: ImageData, { signal }) → ImageData
  */
 import { abortError, isAbort } from '../../core/util.js';
+import { ensurePack } from './assets.js';
 
 export const FUNCTIONS = {
   transcribe: { name: 'Sous-titres automatiques' },
@@ -39,6 +41,8 @@ export class IaRuntime {
     if (!FUNCTIONS[fn] || FUNCTIONS[fn].local) throw new Error(`Fonction IA inconnue : ${fn}`);
     if (typeof backend?.create !== 'function' || !backend.model?.id) throw new Error('Backend invalide : { model, create } attendu.');
     this.backends.set(fn, backend);
+    // L'ancien moteur est arrêté (son Worker et sa mémoire libérés), pas seulement oublié.
+    this.engines.get(fn)?.kill?.();
     this.engines.delete(fn);
     const reg = this.editor.registry;
     if (!reg.models.has(`ia.${backend.model.id}`)) reg.api('ia').model(backend.model);
@@ -62,12 +66,17 @@ export class IaRuntime {
     if (!b) throw new Error(`« ${FUNCTIONS[fn]?.name || fn} » n’est pas encore disponible : le modèle n’est pas activé dans cette version.`);
     if (this.engines.has(fn)) return this.engines.get(fn);
     job?.phase('Téléchargement du modèle');
-    const off = this.editor.on('model-progress', (e) => { if (e.id === `ia.${b.model.id}`) job?.progress(e.progress); });
     let bytes;
-    try { bytes = await this.editor.models.ensure(`ia.${b.model.id}`); } finally { off(); }
+    if (b.pack) {
+      // Paquet de plusieurs fichiers vérifiés (SHA-256), téléchargement annulable (assets.js).
+      bytes = await ensurePack(this.editor, b.pack, { signal: job?.signal, onProgress: job?.progress });
+    } else {
+      const off = this.editor.on('model-progress', (e) => { if (e.id === `ia.${b.model.id}`) job?.progress(e.progress); });
+      try { bytes = await this.editor.models.ensure(`ia.${b.model.id}`); } finally { off(); }
+    }
     job?.throwIfCancelled();
     job?.phase('Chargement du modèle');
-    const engine = await b.create(bytes, { signal: job?.signal });
+    const engine = await b.create(bytes, { signal: job?.signal, editor: this.editor });
     this.engines.set(fn, engine);
     return engine;
   }
