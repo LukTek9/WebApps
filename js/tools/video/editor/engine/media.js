@@ -4,7 +4,7 @@
  */
 import { demuxMp4 } from './demux-mp4.js';
 import { demuxWebm } from './demux-webm.js';
-import { VideoSource } from './video-source.js';
+import { VideoSource, canDecode } from './video-source.js';
 
 const IMAGE_DURATION = 5;
 
@@ -26,8 +26,9 @@ async function decodeAudio(file, sampleRate) {
 /**
  * Analyse un fichier → { info, video?, image?, audio? }.
  * info : { type: video|audio|image, duration, width, height, fps, hasVideo, hasAudio }.
+ * opts.hevcProxy(track) → Blob : copie légère d'une vidéo H.265 que le navigateur ne décode pas.
  */
-export async function openMedia(file, sampleRate = 48000) {
+export async function openMedia(file, sampleRate = 48000, opts = {}) {
   const kind = await sniff(file);
   if (kind === 'image') {
     const image = await createImageBitmap(file).catch(() => { throw new Error('Image illisible.'); });
@@ -42,7 +43,16 @@ export async function openMedia(file, sampleRate = 48000) {
     if (demuxed.unsupportedVideo && !demuxed.audio) throw new Error(`Codec vidéo « ${demuxed.unsupportedVideo} » non pris en charge.`);
     if (!demuxed.audio) throw new Error('Aucune piste lisible dans ce fichier.');
   }
-  const video = demuxed.video ? await new VideoSource(file, demuxed.video).init() : null;
+  let vfile = file, vtrack = demuxed.video, hevc = null;
+  // H.265 que ce navigateur ne décode pas : copie légère fournie par opts.hevcProxy (voir engine/hevc/).
+  if (vtrack && opts.hevcProxy && /^(hvc1|hev1)\b/.test(vtrack.codec) && !(await canDecode(vtrack))) {
+    vfile = await opts.hevcProxy(vtrack);
+    const proxy = (await sniff(vfile)) === 'mp4' ? await demuxMp4(vfile) : await demuxWebm(vfile);
+    if (!proxy.video) throw new Error('Copie légère illisible.');
+    hevc = { file, track: vtrack };
+    vtrack = proxy.video;
+  }
+  const video = vtrack ? await new VideoSource(vfile, vtrack).init() : null;
   let audio = null;
   if (demuxed.audio) audio = await decodeAudio(file, sampleRate).catch(() => null);
   const duration = Math.max(demuxed.duration || 0, audio?.duration || 0);
@@ -59,6 +69,7 @@ export async function openMedia(file, sampleRate = 48000) {
     },
     video,
     audio,
+    hevc, // { file, track } : original H.265 relu en pleine qualité à l'export ; video est alors la copie légère
   };
 }
 

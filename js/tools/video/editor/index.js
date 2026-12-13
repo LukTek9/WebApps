@@ -10,7 +10,7 @@ import { Editor } from './core/editor.js';
 import coreModule from './core/commands.js';
 import { Dock } from './ui/dock.js';
 import { buildMenubar, bindShortcuts } from './ui/menu.js';
-import { createToaster, confirmDialog, settingsDialog, exportDialog, shortcutsDialog } from './ui/dialogs.js';
+import { createToaster, confirmDialog, progressDialog, settingsDialog, exportDialog, shortcutsDialog } from './ui/dialogs.js';
 import { mountMedia, pickFiles } from './ui/panels/media.js';
 import { mountPreview } from './ui/panels/preview.js';
 import { mountTimeline } from './ui/panels/timeline.js';
@@ -69,6 +69,7 @@ export async function mount(container) {
   ed.ui = {
     toast,
     confirm: (opts) => confirmDialog(root, opts),
+    progress: (opts) => progressDialog(root, opts),
     pickFiles: async () => {
       const files = await pickFiles();
       if (!files.length) return;

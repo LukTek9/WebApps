@@ -144,7 +144,8 @@ export class Editor extends Emitter {
   /* ---------- Médias ---------- */
 
   async #load(meta, file) {
-    const src = await openMedia(file, this.project.settings.sampleRate);
+    const hevcProxy = (track) => import('../engine/hevc/index.js').then((m) => m.hevcProxy(this, meta, file, track));
+    const src = await openMedia(file, this.project.settings.sampleRate, { hevcProxy });
     const entry = { file, ...src, thumb: '', peaks: src.audio ? peaks(src.audio) : null };
     this.pool.set(meta.id, entry);
     this.missing.delete(meta.id);
@@ -167,7 +168,7 @@ export class Editor extends Emitter {
         await store.storeMedia(id, file).catch((err) => this.ui.toast(err.message, 'error'));
       } catch (err) {
         this.pool.delete(id);
-        this.ui.toast(`${file.name} : ${err.message || err}`, 'error');
+        this.ui.toast(`${file.name} : ${isAbort(err) ? 'import annulé.' : err.message || err}`, 'error');
       }
     }
     return ids;
