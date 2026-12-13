@@ -8,4 +8,5 @@ export default [
 'simple-title',
 'couleur',
 'effets-video',
+'transitions-titres',
 ];
