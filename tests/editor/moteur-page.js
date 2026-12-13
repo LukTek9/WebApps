@@ -393,3 +393,113 @@ export async function audio() {
   ed.audio.stop();
   return done();
 }
+
+/* ---------- 7, 9. Points d'extension de l'interface, inspecteur, comparaison ---------- */
+const uiCalls = { deco: 0, overlay: 0, overlayRender: 0, preview: 0, consumed: 0 };
+let previewCtx = null;
+const uiModule = {
+  id: 'moteur-test-ui',
+  name: 'Témoin interface du moteur',
+  setup(api) {
+    api.clipDecoration({ id: 'badge', render(clip, el) { uiCalls.deco++; const b = document.createElement('span'); b.className = 'moteur-test-badge'; b.dataset.veHandle = ''; b.textContent = '●'; el.append(b); } });
+    api.timelineOverlay({
+      id: 'repere',
+      mount(layer, ctx) { uiCalls.overlay++; const d = document.createElement('div'); d.className = 'moteur-test-repere'; layer.append(d); return ctx.onRender(() => { uiCalls.overlayRender++; d.style.left = `${ctx.xOf(1)}px`; }); },
+      pointerdown(e, hit) { if (e.altKey && e.shiftKey && hit.clip) { uiCalls.consumed++; return true; } return false; },
+    });
+    api.previewOverlay({ id: 'coins', mount(layer, ctx) { uiCalls.preview++; previewCtx = ctx; } });
+    api.effect({
+      id: 'groupes', name: 'Paramètres groupés', shader: 'void main() { outColor = texture(u_src, v_uv); }',
+      params: [
+        { key: 'points', label: 'Points', type: 'range', min: 3, max: 8, step: 1, default: 3 },
+        { key: 'cache', label: 'Paramètre caché', type: 'range', min: 0, max: 1, default: 0, hidden: true },
+        ...Array.from({ length: 8 }, (_, i) => ({ key: `p${i}`, label: `Point ${i + 1}`, type: 'range', min: 0, max: 1, default: 0.5, group: 'Points du polygone', hidden: (v) => i >= v.points })),
+      ],
+    });
+  },
+};
+let uiInstalled = false;
+
+export async function interface_() {
+  const ed = await setup();
+  const root = document.querySelector('.vedit');
+  if (!uiInstalled) {
+    ed.registry.install(uiModule); uiInstalled = true; // après le montage : calques montés à la volée
+    await sleep(100);
+  }
+  ok('calques montés (timeline, aperçu)', uiCalls.overlay >= 1 && uiCalls.preview >= 1, JSON.stringify(uiCalls));
+  const id = ed.addGenerator('moteur-test.damier', 0);
+  await sleep(50);
+  const badges = root.querySelectorAll('.ve-clip .moteur-test-badge').length;
+  ok('décoration de clip sur chaque clip de la timeline (et après chaque rendu)', badges === root.querySelectorAll('.ve-clip').length && badges > 0, `${badges} badge(s)`);
+  ok('calque de timeline prévenu à chaque rendu (positions recalculées)', uiCalls.overlayRender > 0 && root.querySelector('.moteur-test-repere')?.style.left);
+  ed.select([]);
+  const badge = root.querySelector('.moteur-test-badge');
+  badge.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: badge.getBoundingClientRect().x + 2, clientY: badge.getBoundingClientRect().y + 2 }));
+  ok('poignée data-ve-handle : la timeline ne sélectionne ni ne déplace', ed.selection.size === 0 && !ed.txn);
+  const node = root.querySelector(`.ve-clip[data-clip="${id}"]`);
+  const r = node.getBoundingClientRect();
+  node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, altKey: true, shiftKey: true, clientX: r.x + r.width / 2, clientY: r.y + 5 }));
+  ok('interception d’un clic par un calque (pointerdown → true)', uiCalls.consumed === 1 && ed.selection.size === 0 && !ed.txn);
+  // Aperçu : géométrie du calque d'un clip et conversions projet ↔ calque ↔ écran.
+  ed.mutate('transformer', (p) => { Object.assign(p.clips.find((x) => x.id === id).transform.params, { x: 40, y: -20, scale: 0.5, rotation: 30 }); });
+  await ed.renderPreview(1);
+  const box = previewCtx.clipBox(id);
+  const pt = box && previewCtx.layerToProject(box, 4.5 / 16, 6.5 / 9), back = pt && previewCtx.projectToLayer(box, pt.x, pt.y);
+  ok('géométrie du clip (centre décalé de +40, −20 → 200, 70 en px projet)', box && Math.abs(box.x - 200) < 0.6 && Math.abs(box.y - 70) < 0.6 && box.scale === 0.5 && box.rotation === 30, box && JSON.stringify(box));
+  ok('conversion calque → projet → calque (aller-retour exact)', back && Math.abs(back.u - 4.5 / 16) < 1e-9 && Math.abs(back.v - 6.5 / 9) < 1e-9);
+  // Le point projeté tombe au centre de la case (4, 6) du damier dans le calque.
+  const px = ed.compositor.sample(pt.x / W, pt.y / H);
+  ok('le point converti tombe sur le bon pixel de l’image transformée', near(px, [4 * 17, 6 * 31, (4 * 7 + 6 * 13) % 256], 3), `${px} en ${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}`);
+  const s = previewCtx.toScreen(pt.x, pt.y), lr = previewCtx.layer.getBoundingClientRect(), q = previewCtx.fromScreen(lr.left + s.left, lr.top + s.top);
+  ok('conversion projet ↔ écran (calque d’aperçu posé sur le canvas)', Math.abs(q.x - pt.x) < 1e-6 && Math.abs(q.y - pt.y) < 1e-6 && Math.abs(lr.width - previewCtx.canvas.getBoundingClientRect().width) < 1.5);
+  ed.mutate('sans transformation', (p) => { Object.assign(p.clips.find((x) => x.id === id).transform.params, { x: 0, y: 0, scale: 1, rotation: 0 }); });
+  // Inspecteur : paramètre caché, paramètres conditionnels, groupe repliable.
+  addFx(ed, id, 'moteur-test-ui.groupes');
+  root.querySelector('[data-tab="core.inspector"]')?.click();
+  ed.select([id]);
+  await sleep(50);
+  const insp = document.getElementById('vd-panel-core-inspector');
+  const labels = [...insp.querySelectorAll('.ve-param label')].map((l) => l.textContent);
+  ok('paramètre hidden: true absent de l’inspecteur', !labels.includes('Paramètre caché'));
+  ok('paramètres conditionnels : 3 points sur 8 affichés', labels.filter((l) => /^Point \d$/.test(l)).length === 3, labels.filter((l) => /^Point/.test(l)).join(', ') || insp.textContent.slice(0, 300));
+  ok('groupe repliable (<details>) « Points du polygone »', [...insp.querySelectorAll('details.ve-insp__group > summary')].some((x) => x.textContent === 'Points du polygone'));
+  ok('section Masques et « Limiter à un masque » dans l’inspecteur', [...insp.querySelectorAll('h3')].some((x) => x.textContent === 'Masques') && [...insp.querySelectorAll('summary')].some((x) => /masque/i.test(x.textContent)));
+  insp.querySelector('.ve-insp__sec .ve-insp__add button')?.closest('.ve-insp__sec')?.querySelector('h3')?.textContent === 'Masques'
+    && insp.querySelector('.ve-insp__sec .ve-insp__add button').click();
+  ok('ajout d’un masque depuis l’inspecteur (annulable)', ed.project.clips.find((x) => x.id === id).masks?.length === 1);
+  ed.undo();
+  ok('annulation de l’ajout de masque', !ed.project.clips.find((x) => x.id === id).masks?.length);
+  // Bibliothèque : un effet déclaré après le montage apparaît (événement « registry »).
+  ed.registry.api('moteur-test-ui').effect({ id: 'tardif', name: 'Effet tardif de test', params: [], shader: 'void main() { outColor = texture(u_src, v_uv); }' });
+  await sleep(50);
+  ok('effet déclaré après le montage listé dans la bibliothèque', [...root.querySelectorAll('.ve-lib__item span')].some((x) => x.textContent === 'Effet tardif de test'));
+  ed.registry.api('moteur-test-ui').effect({ id: 'interne', name: 'Effet interne caché', hidden: true, params: [], shader: 'void main() { outColor = texture(u_src, v_uv); }' });
+  await sleep(50);
+  ok('effet hidden: true absent de la bibliothèque', ![...root.querySelectorAll('.ve-lib__item span')].some((x) => x.textContent === 'Effet interne caché'));
+  // Comparaison avant / après : hors projet, gauche sans effets, droite avec.
+  clearFx(ed, id);
+  addFx(ed, id, 'moteur-test.inverse');
+  const before = JSON.stringify(ed.project);
+  ed.exec('core.compare');
+  await ed.player.requestRender(1);
+  const l = await at(1, 0.1, 0.1), rr = await at(1, 0.9, 0.1);
+  ok('comparaison : gauche = source, droite = effet (inversion)', near(l, [17, 0, 7]) && near(rr, [255 - 238, 255, 255 - 98]), `${l} | ${rr}`);
+  ok('comparaison : le projet n’est pas modifié (pas d’historique, pas d’export)', JSON.stringify(ed.project) === before && !!ed.view.compare);
+  ok('bouton de comparaison de l’aperçu (aria-pressed)', root.querySelector('.ve-preview [aria-label="Comparer avant / après"]')?.getAttribute('aria-pressed') === 'true');
+  ed.exec('core.compare');
+  ok('comparaison désactivée', !ed.view.compare && near(await at(1, 0.1, 0.1), [238, 255, 248]));
+  return done();
+}
+export { interface_ as interface };
+
+/* ---------- 10. Divers : sélecteur H.264 partagé ---------- */
+export async function divers() {
+  const { pickAvc, avcCandidates } = await import(`${ED}export/codecs.js`);
+  const cfg = await pickAvc(1920, 1080, 30);
+  ok('pickAvc(1920, 1080, 30) : configuration H.264 acceptée', cfg && /^avc1\./.test(cfg.codec) && (await VideoEncoder.isConfigSupported(cfg)).supported, cfg?.codec);
+  const base = await pickAvc(640, 360, 30, { profiles: ['baseline'] });
+  ok('profil Baseline seul (sans images B)', base && base.codec.startsWith('avc1.42e0'), base?.codec);
+  ok('niveaux adaptés à la taille (4K : niveau ≥ 5.1)', avcCandidates(3840, 2160, 30)[0] === 'avc1.640033');
+  return done();
+}

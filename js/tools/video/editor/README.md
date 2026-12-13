@@ -48,8 +48,13 @@ Pour viser un id d'un autre module ou du cœur, écrire l'id complet (`'core.spl
 
 | Méthode | Déclaration |
 | --- | --- |
-| `effect(def)` | effet vidéo GLSL : `{ id, name, category?, params, shader }` |
-| `audioEffect(def)` | effet audio : `{ id, name, params, create(audioCtx, values) → { input, output } }` |
+| `effect(def)` | effet vidéo GLSL : `{ id, name, category?, params, shader, textures?, frames?, canvas?, hidden? }` |
+| `audioEffect(def)` | effet audio : `{ id, name, params, create(audioCtx, values, info) → { input, output, latency? } }` |
+| `audioWorklet(url)` | module AudioWorklet chargé avant tout mixage (lecture et export) |
+| `mask(def)` | masque : `{ id, name, params, glsl: 'float mask(vec2 uv)', textures? }` → `clip.masks`, `fx.masks` |
+| `clipDecoration(def)` | décoration des clips de la timeline : `{ id, render(clip, el, editor, track) → nettoyage? }` |
+| `timelineOverlay(def)` | calque sur la timeline : `{ id, mount(layer, ctx) → nettoyage?, pointerdown?(e, hit, ctx) → true }` |
+| `previewOverlay(def)` | calque sur l'aperçu (poignées) : `{ id, mount(layer, ctx) → nettoyage? }` |
 | `generator(def)` | clip généré (titre, mire…) : `{ id, name, duration?, params, draw(ctx2d, { params, time, duration, width, height }) }` |
 | `transition(def)` | transition d'entrée/sortie : `{ id, name, duration?, params?, glsl }` |
 | `blend(def)` | mode de fusion : `{ id, name, glsl }` |
@@ -65,6 +70,9 @@ Pour viser un id d'un autre module ou du cœur, écrire l'id complet (`'core.spl
 
 `{ key, label, type, default, ... }` avec `type` : `range` (`min`, `max`, `step`), `checkbox`, `color` (`#rrggbb`),
 `select` (`options: [{ value, label }]`), `text` (`multiline?`). `range` et `color` sont animables (images clés).
+Inspecteur : `hidden: true` (ou `hidden: (valeurs) => booléen`, réévalué à chaque modification) masque le paramètre
+(l'uniforme reste déclaré) ; `group: 'Nom'` range les paramètres consécutifs du même groupe dans un bloc repliable.
+Une définition (effet, transition…) avec `hidden: true` n'apparaît pas dans la bibliothèque ni dans « Ajouter ».
 
 ### Shaders
 
@@ -185,6 +193,37 @@ Transition : `glsl` définit `vec4 transition(vec4 under, vec4 over, float p, ve
 - `await editor.models.ensure('<module>.<modèle>')` → `ArrayBuffer` : demande l'accord (nom + taille),
   télécharge une seule fois, garde en cache ; rejette `AbortError` si refus.
 - Données libres par clip : `clip.ext['<module>']`.
+- `editor.on('registry', ({ kind, id }) => …)` : déclaration faite après le montage (la bibliothèque, l'inspecteur,
+  les calques et décorations se mettent à jour seuls).
+- `editor.view.compare = { position: 0.5 }` (ou commande `core.compare`, bouton de l'aperçu) : aperçu partagé,
+  gauche sans effets, droite avec ; hors projet, jamais exporté.
+
+### Timeline et aperçu : décorations, poignées, calques
+
+- `api.clipDecoration({ id, render(clip, el, editor, track) })` : appelé pour chaque clip à chaque rendu de la
+  timeline ; ajouter des éléments à `el` (le nœud `.ve-clip`). Un élément portant `data-ve-handle` n'est jamais
+  pris par la timeline (pas de sélection ni de glisser) : la poignée gère ses propres évènements.
+- `api.timelineOverlay({ id, mount(layer, ctx), pointerdown?(e, hit, ctx) })` : `layer` couvre la grille (clics
+  transparents : mettre `pointer-events: auto` sur ses propres éléments). `ctx = { editor, layer, headWidth, xOf(t),
+  tOf(clientX), rows(), clipNode(id), onRender(fn) → désabonnement }`. `pointerdown` reçoit `hit = { t, track, clip,
+  ruler }` avant la timeline ; renvoyer `true` consomme le clic (outil de module : glisser, slip…).
+- `api.previewOverlay({ id, mount(layer, ctx) })` : `layer` est posé exactement sur l'image de l'aperçu.
+  `ctx = { editor, layer, canvas, toScreen(x, y), fromScreen(clientX, clientY), clipBox(clipId), layerToProject(box,
+  u, v), projectToLayer(box, x, y), onRender(fn) }` : px projet ↔ calque d'aperçu, et point (u, v) du calque d'un
+  clip (repère des masques, depuis le haut à gauche) ↔ px projet, transformation du clip comprise.
+
+```js
+api.previewOverlay({ id: 'centre', mount(layer, ctx) {
+  const dot = Object.assign(document.createElement('button'), { className: 'mon-module-poignee', ariaLabel: 'Centre du masque' });
+  dot.style.pointerEvents = 'auto'; layer.append(dot);
+  return ctx.onRender(() => {
+    const id = ctx.editor.selectedClips()[0]?.id, box = id && ctx.clipBox(id);
+    dot.hidden = !box; if (!box) return;
+    const p = ctx.toScreen(...Object.values(ctx.layerToProject(box, 0.5, 0.5)));
+    dot.style.transform = `translate(${p.left}px, ${p.top}px)`;
+  });
+} });
+```
 
 ## Modèle de projet (v1)
 

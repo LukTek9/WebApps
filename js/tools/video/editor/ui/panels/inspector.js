@@ -3,6 +3,8 @@
  * fusion, transitions, audio, générateur, effets empilés). Chaque paramètre numérique peut être animé :
  * le bouton ◆ pose/retire une image clé à la tête de lecture ; dès qu'un paramètre a des images clés,
  * le modifier pose une image clé à la tête de lecture.
+ * Paramètres de module : hidden (booléen ou fonction des valeurs) les masque, group les range dans un bloc repliable.
+ * Masques (api.mask) : liste par clip (détourage) et par effet (effet limité au masque).
  */
 import { h, icon, refreshIcons, timecode } from '../../core/util.js';
 import { paramValue, setKeyframe, removeKeyframe, clipDuration, clearRange, clipEnd } from '../../core/project.js';
@@ -17,6 +19,33 @@ const TRANSFORM = [
 const AUDIO = [{ key: 'volume', label: 'Volume', type: 'range', min: 0, max: 2, step: 0.01, default: 1 }];
 
 let seq = 0;
+const openGroups = new Set(); // blocs de paramètres ouverts (survivent au re-rendu de l'inspecteur)
+const MASK_MODES = [['add', 'Ajouter'], ['subtract', 'Retirer'], ['intersect', 'Intersection']];
+
+/** Contrôles d'une liste de paramètres : masqués (hidden) écartés, groupes (group) dans des <details>. */
+function paramList(ed, params, locate, clipId, controls, scope) {
+  const rec = locate(ed.project);
+  const vals = { ...Object.fromEntries((params || []).map((q) => [q.key, q.default])), ...(rec?.params || {}) };
+  const out = [];
+  let group = null, box = null;
+  for (const pd of params || []) {
+    let hide = pd.hidden === true;
+    if (typeof pd.hidden === 'function') { try { hide = !!pd.hidden(vals); } catch { hide = false; } }
+    if (hide) continue;
+    const row = paramControl(ed, pd, locate, clipId);
+    controls.push(row);
+    if (!pd.group) { group = null; out.push(row); continue; }
+    if (pd.group !== group) {
+      const key = `${scope}:${pd.group}`;
+      box = h('details', { class: 've-insp__group', open: openGroups.has(key) }, h('summary', {}, pd.group));
+      box.addEventListener('toggle', () => { if (box.open) openGroups.add(key); else openGroups.delete(key); });
+      group = pd.group;
+      out.push(box);
+    }
+    box.append(row);
+  }
+  return out;
+}
 
 /**
  * Contrôle d'un paramètre lié à un enregistrement { params, keyframes } du projet.
@@ -98,8 +127,14 @@ export function mountInspector(el, ed) {
     const move = (d) => ed.mutate('Réordonner les effets', (p) => { const list = p.clips.find((c) => c.id === clip.id)[listKey]; const [x] = list.splice(i, 1); list.splice(i + d, 0, x); });
     const on = h('input', { type: 'checkbox', checked: fx.enabled !== false, 'aria-label': `Activer ${def?.name || fx.type}` });
     on.addEventListener('change', () => ed.mutate('Activer un effet', (p) => { locate(p).enabled = on.checked; }));
-    const params = def ? def.params.map((pd) => paramControl(ed, pd, locate, clip.id)) : [h('p', { class: 've-empty' }, `Effet « ${fx.type} » indisponible (module absent).`)];
-    controls.push(...params.filter((x) => x.update));
+    const params = def ? paramList(ed, def.params, locate, clip.id, controls, fx.id) : [h('p', { class: 've-empty' }, `Effet « ${fx.type} » indisponible (module absent).`)];
+    if (def && listKey === 'effects' && ed.registry.masks?.size) {
+      const key = `${fx.id}:masques`, n = fx.masks?.length || 0;
+      const box = h('details', { class: 've-insp__group', open: openGroups.has(key) }, h('summary', {}, n ? `Masques de l’effet (${n})` : 'Limiter à un masque'),
+        ...maskList(clip.id, (p) => locate(p), def.name));
+      box.addEventListener('toggle', () => { if (box.open) openGroups.add(key); else openGroups.delete(key); });
+      params.push(box);
+    }
     return h('div', { class: 've-fx' },
       h('div', { class: 've-fx__head' }, on, h('strong', {}, def?.name || fx.type),
         btn('arrow-up', 'Monter', () => move(-1), i === 0), btn('arrow-down', 'Descendre', () => move(1), i === clip[listKey].length - 1),
@@ -107,9 +142,46 @@ export function mountInspector(el, ed) {
       ...params);
   }
 
+  /** Masques d'un propriétaire (clip ou effet) : owner(project) → objet portant .masks. */
+  function maskList(clipId, owner, ownerName) {
+    const reg = ed.registry;
+    const list = owner(ed.project)?.masks || [];
+    const rows = list.map((m, i) => {
+      const def = reg.masks.get(m.type);
+      const locate = (p) => owner(p)?.masks?.find((x) => x.id === m.id);
+      const upd = (label, f) => ed.mutate(label, (p) => f(locate(p), p));
+      const name = def?.name || m.type;
+      const on = h('input', { type: 'checkbox', checked: m.enabled !== false, 'aria-label': `Activer le masque ${name}` });
+      on.addEventListener('change', () => upd('Activer un masque', (r) => { r.enabled = on.checked; }));
+      const del = h('button', { type: 'button', class: 've-icon-btn', 'aria-label': `Retirer le masque ${name}`, title: 'Retirer' }, icon('x'));
+      del.addEventListener('click', () => ed.mutate('Retirer un masque', (p) => { const o = owner(p); o.masks = o.masks.filter((x) => x.id !== m.id); }));
+      const mode = h('select', { 'aria-label': `Combinaison du masque ${name}`, disabled: i === 0 && list.length === 1 }, ...MASK_MODES.map(([v, l]) => h('option', { value: v }, l)));
+      mode.value = m.mode || 'add';
+      mode.addEventListener('change', () => upd('Combinaison de masque', (r) => { r.mode = mode.value; }));
+      const inv = h('input', { type: 'checkbox', checked: !!m.invert, id: `ve-minv-${m.id}` });
+      inv.addEventListener('change', () => upd('Inverser un masque', (r) => { r.invert = inv.checked; }));
+      const params = def ? paramList(ed, def.params, locate, clipId, controls, m.id) : [h('p', { class: 've-empty' }, `Masque « ${m.type} » indisponible (module absent).`)];
+      return h('div', { class: 've-fx ve-mask' },
+        h('div', { class: 've-fx__head' }, on, h('strong', {}, name), del),
+        h('div', { class: 've-param' }, h('label', {}, 'Combinaison'), mode),
+        h('div', { class: 've-param ve-param--checkbox' }, h('label', { for: inv.id }, 'Inverser'), inv),
+        ...params);
+    });
+    const sel = h('select', { 'aria-label': `Masque à ajouter : ${ownerName}` }, ...[...reg.masks.values()].map((d) => h('option', { value: d.id }, d.name)));
+    const add = h('button', { type: 'button', class: 'btn-secondary' }, icon('plus'), 'Masque');
+    add.addEventListener('click', () => {
+      const def = reg.masks.get(sel.value);
+      ed.mutate(`Ajouter un masque ${def.name}`, (p) => {
+        const o = owner(p);
+        o.masks = [...(o.masks || []), { id: `msk${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, type: def.id, enabled: true, mode: 'add', invert: false, params: Object.fromEntries((def.params || []).map((q) => [q.key, q.default])), keyframes: {} }];
+      });
+    });
+    return [...rows, h('div', { class: 've-insp__add' }, sel, add)];
+  }
+
   function addRow(kind, map, label) {
     if (!map.size) return null;
-    const sel = h('select', { 'aria-label': label }, ...[...map.values()].map((d) => h('option', { value: d.id }, d.name)));
+    const sel = h('select', { 'aria-label': label }, ...[...map.values()].filter((d) => !d.hidden).map((d) => h('option', { value: d.id }, d.name)));
     const b = h('button', { type: 'button', class: 'btn-secondary' }, icon('plus'), 'Ajouter');
     b.addEventListener('click', () => ed.exec('core.apply-effect', { kind, type: sel.value }));
     return h('div', { class: 've-insp__add' }, sel, b);
@@ -168,19 +240,26 @@ export function mountInspector(el, ed) {
           const s = h('select', { 'aria-label': label }, h('option', { value: '' }, 'Aucune'), ...[...reg.transitions.values()].map((d) => h('option', { value: d.id }, d.name)));
           s.value = cur?.type || '';
           const d = h('input', { type: 'number', class: 've-num', min: '0.04', max: '30', step: '0.1', value: String(cur?.duration ?? 1), 'aria-label': `${label} : durée (s)` });
-          const apply = () => ed.mutate(label, (pp) => { findClip(pp).transitions[side] = s.value ? { type: s.value, duration: Math.max(0.04, Number(d.value) || 1), params: cur?.params || {} } : null; });
+          // Entrée : fondu enchaîné avec le clip précédent s'il le touche (transition centrée sur la coupe).
+          const prev = side === 'in' && p.clips.some((o) => o.trackId === clip.trackId && o.id !== clip.id && Math.abs(clipEnd(o) - clip.start) < 1e-3);
+          const cross = prev ? h('input', { type: 'checkbox', id: `ve-cross-${clip.id}`, checked: !!cur?.cross }) : null;
+          const apply = () => ed.mutate(label, (pp) => {
+            findClip(pp).transitions[side] = s.value ? { type: s.value, duration: Math.max(0.04, Number(d.value) || 1), params: cur?.params || {}, ...(cross?.checked ? { cross: true } : {}) } : null;
+          });
           s.addEventListener('change', apply);
           d.addEventListener('change', apply);
-          return h('div', { class: 've-param' }, h('label', {}, label), h('div', { class: 've-param__ctl' }, s, d));
+          cross?.addEventListener('change', apply);
+          return h('div', {}, h('div', { class: 've-param' }, h('label', {}, label), h('div', { class: 've-param__ctl' }, s, d)),
+            cross ? h('div', { class: 've-param ve-param--checkbox' }, h('label', { for: cross.id }, 'Fondu avec le clip précédent'), cross) : null);
         };
         parts.push(section('Transitions', trRow('in', 'Entrée'), trRow('out', 'Sortie')));
       }
       if (clip.generator) {
         const def = reg.generators.get(clip.generator.type);
-        const gp = (def?.params || []).map((pd) => paramControl(ed, pd, (pp) => findClip(pp)?.generator, clip.id));
-        controls.push(...gp);
+        const gp = paramList(ed, def?.params, (pp) => findClip(pp)?.generator, clip.id, controls, `${clip.id}:gen`);
         parts.push(section(def?.name || 'Générateur', ...gp));
       }
+      if (reg.masks?.size) parts.push(section('Masques', ...maskList(clip.id, findClip, clip.name)));
       parts.push(section('Effets',
         ...(clip.effects.length ? clip.effects.map((fx, i) => effectBlock(clip, fx, i, 'effects', reg.effects)) : [h('p', { class: 've-empty' }, 'Aucun effet.')]),
         addRow('effect', reg.effects, 'Effet à ajouter')));
@@ -198,6 +277,7 @@ export function mountInspector(el, ed) {
 
   const offs = [
     ed.on('selection', render),
+    ed.on('registry', render),
     ed.on('change', (e) => { if (e.reason === 'live') controls.forEach((c) => c.update()); else render(); }),
     ed.on('time', () => controls.forEach((c) => c.update())),
   ];

@@ -4,6 +4,8 @@
  * raccord (Alt + bord entre deux clips), lame, sélection au lasso, Ctrl + molette = zoom.
  * Clavier : chaque clip est focalisable (Entrée = sélection) ; les commandes (S, Suppr, Q, W, «,» «.») agissent
  * sur la sélection.
+ * Modules : décorations de clips (api.clipDecoration), calques au-dessus des pistes (api.timelineOverlay) avec
+ * interception des clics ; un élément marqué data-ve-handle n'est jamais pris par la timeline (poignées).
  */
 import { h, icon, refreshIcons, shortTime, timecode, clamp } from '../../core/util.js';
 import {
@@ -47,6 +49,9 @@ export function mountTimeline(el, ed) {
   refreshIcons(bar);
 
   const playhead = h('div', { class: 've-tl__playhead', 'aria-hidden': 'true' });
+  const overlay = h('div', { class: 've-tl__overlay' });
+  let decoCleanups = [];
+  const renderHooks = new Set();
   const marquee = h('div', { class: 've-tl__marquee', hidden: true });
   let ruler = null, rows = []; // rows : [{ track, lane, top, height }]
 
@@ -104,6 +109,9 @@ export function mountTimeline(el, ed) {
       node.append(cv);
     }
     if (media && media.type === 'image') node.classList.add('ve-clip--image');
+    for (const d of ed.registry.clipDecorations || []) {
+      try { const off = d.render(c, node, ed, track); if (typeof off === 'function') decoCleanups.push(off); } catch (err) { console.error(`[montage] décoration ${d.id}`, err); }
+    }
     node.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ed.select([c.id], e.ctrlKey || e.shiftKey ? 'toggle' : 'set', { linked: !e.altKey }); }
     });
@@ -112,6 +120,8 @@ export function mountTimeline(el, ed) {
   }
 
   function render() {
+    decoCleanups.forEach((f) => { try { f(); } catch { /* module */ } });
+    decoCleanups = [];
     const focused = document.activeElement?.dataset?.clip;
     const p = ed.project;
     const width = Math.max(scroll.clientWidth - HEAD_W, xOf(ed.duration + 30));
@@ -136,7 +146,7 @@ export function mountTimeline(el, ed) {
       top += hgt;
       children.push(head, lane);
     }
-    grid.replaceChildren(...children, playhead, marquee);
+    grid.replaceChildren(...children, playhead, marquee, overlay);
     grid.style.height = `${top}px`;
     refreshIcons(grid);
     drawRuler();
@@ -145,6 +155,7 @@ export function mountTimeline(el, ed) {
     zoom.value = String(ppsToZ(v.pps));
     el.dataset.tool = v.tool;
     if (focused) grid.querySelector(`[data-clip="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    for (const fn of renderHooks) { try { fn(); } catch (err) { console.error('[montage] calque de timeline', err); } }
   }
 
   function movePlayhead(follow) {
@@ -168,8 +179,13 @@ export function mountTimeline(el, ed) {
   /* ---------- Interactions souris ---------- */
   let drag = null;
   grid.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.target.closest('[data-ve-handle]')) return;
     const p = ed.project;
+    if (ed.registry.timelineOverlays?.length) {
+      const lane0 = e.target.closest('.ve-tl__lane'), node0 = e.target.closest('.ve-clip');
+      const hit = { t: tOf(e.clientX), track: lane0 && p.tracks.find((x) => x.id === lane0.dataset.track), clip: node0 && p.clips.find((c) => c.id === node0.dataset.clip), ruler: !!e.target.closest('.ve-tl__ruler') };
+      for (const o of ed.registry.timelineOverlays) if (o.pointerdown?.(e, hit, octx) === true) { e.preventDefault(); return; }
+    }
     if (e.target.closest('.ve-tl__ruler')) {
       drag = { mode: 'scrub' };
       ed.seek(tOf(e.clientX));
@@ -383,17 +399,36 @@ export function mountTimeline(el, ed) {
   };
   ed.ui.zoomFit = zoomFit;
 
+  /** Contexte des calques de modules : coordonnées (px dans la grille), rangées, notification de rendu. */
+  const octx = {
+    editor: ed, layer: overlay, headWidth: HEAD_W,
+    xOf: (t) => HEAD_W + xOf(t), tOf,
+    rows: () => rows.map(({ track, top, height }) => ({ track, top, height })),
+    clipNode: (id) => grid.querySelector(`.ve-clip[data-clip="${CSS.escape(id)}"]`),
+    onRender: (fn) => { renderHooks.add(fn); return () => renderHooks.delete(fn); },
+  };
+  const mountOverlay = (o) => { try { return o.mount?.(overlay, octx); } catch (err) { console.error(`[montage] calque ${o.id}`, err); return null; } };
+  const overlayCleanups = (ed.registry.timelineOverlays || []).map(mountOverlay);
+
   const ro = new ResizeObserver(() => drawRuler());
   ro.observe(scroll);
   const offs = [
     ed.on('change', render),
     ed.on('media', render),
     ed.on('view', render),
+    // Module chargé après le montage : son calque se monte, ses décorations apparaissent.
+    ed.on('registry', ({ kind, id }) => {
+      if (kind === 'timelineOverlays') { overlayCleanups.push(mountOverlay(ed.registry.timelineOverlays.find((o) => o.id === id))); render(); }
+      else if (kind === 'clipDecorations') render();
+    }),
     ed.on('selection', () => {
       for (const n of grid.querySelectorAll('.ve-clip')) { const s = ed.selection.has(n.dataset.clip); n.classList.toggle('is-selected', s); n.setAttribute('aria-pressed', String(s)); }
     }),
     ed.on('time', ({ fromPlayer }) => movePlayhead(fromPlayer)),
   ];
   render();
-  return () => { offs.forEach((f) => f()); ro.disconnect(); };
+  return () => {
+    offs.forEach((f) => f()); ro.disconnect();
+    for (const f of [...decoCleanups, ...overlayCleanups]) if (typeof f === 'function') try { f(); } catch { /* module */ }
+  };
 }

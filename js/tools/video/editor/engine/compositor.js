@@ -619,3 +619,19 @@ void main() {
     ext?.loseContext();
   }
 }
+
+/**
+ * Géométrie d'un clip au dernier rendu (compositor.boxes.get(clipId)) : { w, h (calque, px projet), x, y (centre,
+ * px projet depuis le haut à gauche), scale, rotation (degrés), content }. Conversions entre un point du calque
+ * (u, v de 0 à 1 depuis le haut à gauche, repère des masques du cœur) et un point du projet.
+ */
+export function layerToProject(box, u, v) {
+  const r = (box.rotation * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  const lx = (u - 0.5) * box.w * box.scale, ly = (0.5 - v) * box.h * box.scale;
+  return { x: box.x + c * lx + s * ly, y: box.y - (-s * lx + c * ly) };
+}
+export function projectToLayer(box, x, y) {
+  const r = (box.rotation * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  const dx = x - box.x, dy = box.y - y, k = Math.max(box.scale, 1e-6);
+  return { u: (c * dx - s * dy) / k / box.w + 0.5, v: 0.5 - (s * dx + c * dy) / k / box.h };
+}

@@ -97,11 +97,11 @@ export class Registry {
        */
       mask: (def) => add('masks', def, (d, id) => { if (!d.glsl) throw new Error(`${id} : glsl manquant.`); checkEffect(d, id); }),
       /** Décoration de clip dans la timeline : { id, render(clip, el, editor, track) → cleanup? } (à chaque rendu). */
-      clipDecoration: (def) => { this.clipDecorations.push({ ...def, id: full(def.id), module: moduleId }); },
+      clipDecoration: (def) => { this.clipDecorations.push({ ...def, id: full(def.id), module: moduleId }); this.changed('clipDecorations', full(def.id)); },
       /** Calque sur la timeline : { id, mount(layer, ctx) → cleanup?, pointerdown?(e, hit, ctx) → true si consommé }. */
-      timelineOverlay: (def) => { this.timelineOverlays.push({ ...def, id: full(def.id), module: moduleId }); },
+      timelineOverlay: (def) => { this.timelineOverlays.push({ ...def, id: full(def.id), module: moduleId }); this.changed('timelineOverlays', full(def.id)); },
       /** Calque sur l'aperçu (poignées, points, coins) : { id, mount(layer, ctx) → cleanup? }. */
-      previewOverlay: (def) => { this.previewOverlays.push({ ...def, id: full(def.id), module: moduleId }); },
+      previewOverlay: (def) => { this.previewOverlays.push({ ...def, id: full(def.id), module: moduleId }); this.changed('previewOverlays', full(def.id)); },
       /** Module AudioWorklet (URL absolue) chargé dans chaque contexte audio avant le mixage. */
       audioWorklet: (url) => { const u = String(url); if (!this.audioWorklets.includes(u)) this.audioWorklets.push(u); },
       /** Code lancé au montage de l'éditeur (écouteurs…) : (editor) => cleanup?. */
