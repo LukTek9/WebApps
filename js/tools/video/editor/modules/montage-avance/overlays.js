@@ -1,7 +1,7 @@
 /**
  * overlays.js — Ce que le module pose sur la timeline et l'aperçu, par les points d'extension du cœur :
- * - calque de timeline : plages de marqueurs et marques d'entrée/sortie sur la règle ; outils souris
- *   Alt + glisser le corps d'un clip = slip (contenu), Alt + Maj + glisser = slide (clip entre ses voisins) ;
+ * - calque de timeline : plages de marqueurs et marques d'entrée/sortie sur la règle ; outils souris (ed.view.tool)
+ *   slip (Y : glisser un clip décale son contenu) et slide (U : le clip glisse entre ses voisins) ;
  * - décoration des clips : image figée, segment de rampe, angle de multicam ;
  * - calque d'aperçu : trajectoire des images clés de position du clip sélectionné, points déplaçables.
  */
@@ -10,7 +10,6 @@ import { clipDuration, clipEnd, findClip, findTrack, frameDur, paramValue } from
 import { ID, data, slip, slide } from './ops.js';
 import { setKey } from './curves.js';
 
-const EDGE = 10; // px : les bords restent au cœur (rognage, raccord Alt)
 const NS = 'http://www.w3.org/2000/svg';
 
 function timelineOverlay(api) {
@@ -42,11 +41,8 @@ function timelineOverlay(api) {
     },
     pointerdown(e, hit, ctx) {
       const ed = ctx.editor;
-      if (!e.altKey || e.ctrlKey || e.metaKey || !hit.clip || hit.track?.locked) return false;
-      const node = ctx.clipNode(hit.clip.id);
-      const r = node?.getBoundingClientRect();
-      if (!r || e.clientX - r.left < EDGE || r.right - e.clientX < EDGE) return false;
-      const mode = e.shiftKey ? 'slide' : 'slip';
+      const mode = { [`${ID}.slip`]: 'slip', [`${ID}.slide`]: 'slide' }[ed.view.tool];
+      if (!mode || !hit.clip || hit.track?.locked) return false;
       const id = hit.clip.id, x0 = e.clientX;
       const orig = new Map(ed.project.clips.map((c) => [c.id, { start: c.start, in: c.in, out: c.out }]));
       ed.select([id]);

@@ -158,33 +158,37 @@ export async function phase1() {
     ok('raccourci Alt+Maj+← (raccord d’une image)', close(vids()[1].out, 1.1 - 1 / 30));
     clear();
 
-    /* Slip / slide à la souris : Alt (+ Maj) + glisser le corps du clip, par le calque de timeline du cœur */
+    /* Outils souris slip (Y) / slide (U) : glisser un clip, par le calque de timeline du cœur */
     ed.view.pps = 200; ed.emit('view', 'pps');
     ow(A, 0.5, 1.5, 0);
     await sleep(30);
-    const mouseDrag = (id, dx, shift) => {
+    const mouseDrag = (id, dx) => {
       const n = document.querySelector(`.ve-tl .ve-clip[data-clip="${id}"]`), rr = n.getBoundingClientRect();
       const x = rr.left + rr.width / 2, y = rr.top + rr.height / 2;
-      n.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, altKey: true, shiftKey: !!shift, bubbles: true, cancelable: true, pointerId: 3 }));
+      n.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, bubbles: true, cancelable: true, pointerId: 3 }));
       window.dispatchEvent(new PointerEvent('pointermove', { clientX: x + dx, clientY: y, pointerId: 3 }));
       window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3 }));
     };
+    document.querySelector('.vedit').focus();
+    document.querySelector('.vedit').dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true }));
+    tab('montage');
+    const pressed = (label) => [...panel('montage').querySelectorAll('button')].find((b) => b.textContent.startsWith(label))?.getAttribute('aria-pressed');
+    ok('raccourci Y : outil slip actif (bouton du panneau enfoncé, curseur de la timeline)', ed.view.tool === X('slip') && pressed('Outil slip') === 'true' && document.querySelector('.ve-tl')?.dataset.tool === X('slip'));
     mouseDrag(vids()[0].id, -0.2 * ed.view.pps);
     v = vids()[0];
-    ok('slip à la souris (Alt + glisser) : contenu décalé, clip immobile, son lié suivi', close(v.in, 0.7) && close(v.out, 1.7) && close(v.start, 0) && close(auds()[0].in, 0.7), `${v.in} / ${v.start}`);
+    ok('slip à la souris (outil Y + glisser) : contenu décalé, clip immobile, son lié suivi', close(v.in, 0.7) && close(v.out, 1.7) && close(v.start, 0) && close(auds()[0].in, 0.7), `${v.in} / ${v.start}`);
     ok('slip à la souris : un seul « Annuler »', undoRedo(() => close(vids()[0].in, 0.7)));
     clear();
     ow(A, 0, 0.5, 0); ow(A, 0.5, 1, 0.5); ow(A, 1, 1.5, 1);
     await sleep(30);
-    mouseDrag(vids()[1].id, 0.1 * ed.view.pps, true);
+    ed.exec(X('tool-slide'));
+    mouseDrag(vids()[1].id, 0.1 * ed.view.pps);
     [c0, c1, c2] = vids();
-    ok('slide à la souris (Alt + Maj + glisser) : le clip bouge, les voisins s’ajustent', close(c1.start, 0.6) && close(c0.out, 0.6) && close(c2.start, 1.1) && close(c2.in, 1.1), `${c1.start}`);
-    const s0 = vids()[1].start;
-    // Bord du clip : le calque refuse le clic (rognage et raccord Alt restent au cœur).
+    ok('slide à la souris (outil U + glisser) : le clip bouge, les voisins s’ajustent', close(c1.start, 0.6) && close(c0.out, 0.6) && close(c2.start, 1.1) && close(c2.in, 1.1), `${c1.start}`);
+    ed.exec('core.tool-select');
     const ov = ed.registry.timelineOverlays.find((o) => o.id === `${MA}.ranges`);
-    const edge = document.querySelector(`.ve-tl .ve-clip[data-clip="${vids()[1].id}"]`), n1c = edge.getBoundingClientRect();
-    const took = ov.pointerdown(new PointerEvent('pointerdown', { clientX: n1c.left + 2, clientY: n1c.top + 5, altKey: true }), { clip: vids()[1], track: ed.project.tracks.find((t) => t.id === vids()[1].trackId) }, { editor: ed, clipNode: () => edge });
-    ok('bords du clip laissés au cœur (Alt sur un bord = raccord du cœur, pas de slip)', took === false && close(vids()[1].start, s0) && close(vids()[1].in, 0.5));
+    const passed = ov.pointerdown(new PointerEvent('pointerdown', { altKey: true, shiftKey: true }), { clip: vids()[1], track: ed.project.tracks.find((t) => t.id === vids()[1].trackId) }, { editor: ed });
+    ok('outil sélection (V) : le calque laisse tous les clics au cœur et aux autres modules', ed.view.tool === 'select' && passed === false && pressed('Outil slide') === 'false');
     clear();
 
     /* Marqueurs */

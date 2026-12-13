@@ -36,8 +36,16 @@ export function mountMontage(el, ed) {
   const edlIn = h('input', { type: 'file', accept: '.edl,text/plain', hidden: true });
   edlIn.addEventListener('change', async () => { const f = edlIn.files[0]; edlIn.value = ''; if (f) ed.exec(X('edl-import'), { text: await f.text() }); });
 
+  const toolBtn = (label, cmd, key) => {
+    const b = btn(`${label} (${key})`, () => ed.exec(X(cmd)), { 'aria-pressed': 'false', title: `${label} : glisser un clip de la timeline (${key} ; V : sélection)` });
+    b.sync = () => b.setAttribute('aria-pressed', String(ed.view.tool === X(cmd.replace('tool-', ''))));
+    return b;
+  };
+  const tools = [toolBtn('Outil slip', 'tool-slip', 'Y'), toolBtn('Outil slide', 'tool-slide', 'U')];
+  const syncTools = () => tools.forEach((b) => b.sync());
+  syncTools();
   el.append(
-    sec('Outils', row(field('Pas (images)', frames)), pair('Glisser contenu', 'slip', 'Ctrl+Alt'), pair('Glisser clip', 'slide', 'Ctrl+Maj'), pair('Raccord', 'roll', 'Alt+Maj')),
+    sec('Outils', row(...tools), row(field('Pas (images)', frames)), pair('Glisser contenu', 'slip', 'Ctrl+Alt'), pair('Glisser clip', 'slide', 'Ctrl+Maj'), pair('Raccord', 'roll', 'Alt+Maj')),
     sec('Marques', row(btn('Entrée (I)', () => ed.exec(X('mark-in'))), btn('Sortie (O)', () => ed.exec(X('mark-out'))), btn('Effacer', () => ed.exec(X('mark-clear')))), marks),
     sec('Magnétisme', snap),
     sec('Pistes', tracks, row(btn('+ Vidéo', () => ed.exec(X('track-add'), { kind: 'video' })), btn('+ Audio', () => ed.exec(X('track-add'), { kind: 'audio' })))),
@@ -72,7 +80,7 @@ export function mountMontage(el, ed) {
       btn('Insérer', () => ed.exec(X('compound-insert'), { id: c.id }), { 'aria-label': `Insérer ${c.name} à la tête de lecture` }))));
   }
   render();
-  const offs = live(ed, render);
+  const offs = [...live(ed, render), ed.on('view', syncTools)];
   return () => offs.forEach((f) => f());
 }
 
