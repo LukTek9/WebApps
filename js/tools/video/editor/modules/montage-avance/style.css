@@ -1,0 +1,44 @@
+/* Module montage-avance : panneaux (préfixe ma-). Couleurs du thème de l'éditeur (--ve-*). */
+.ma-panel { padding: var(--space-2, 8px) var(--space-3, 12px); display: flex; flex-direction: column; gap: var(--space-2, 8px); color: var(--ve-ink); overflow: auto; }
+.ma-sec { display: flex; flex-direction: column; gap: 6px; padding-bottom: var(--space-2, 8px); border-bottom: 1px solid var(--ve-line); }
+.ma-sec:last-child { border-bottom: 0; }
+.ma-sec__t { margin: 0; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ve-muted); }
+.ma-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ma-lab { min-width: 8.5em; font-size: 0.875rem; }
+.ma-grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.ma-hint { margin: 0; font-size: 0.8rem; color: var(--ve-muted); }
+.ma-field { display: inline-flex; align-items: center; gap: 4px; font-size: 0.85rem; }
+.ma-checks { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.85rem; align-items: center; }
+.ma-checks label { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
+.ma-panel .ma-btn { min-height: 32px; padding: 2px 10px; font-size: 0.85rem; }
+/* Boutons secondaires propres au module : texte de l'encre de l'éditeur sur fond de panneau (contraste AA). */
+.vedit .ma-panel .ma-btn:not(.btn-primary) { display: inline-flex; align-items: center; justify-content: center; background: var(--ve-alt); color: var(--ve-ink); border: 1px solid var(--ve-line); border-radius: var(--radius-sm, 4px); font-weight: 500; box-shadow: none; cursor: pointer; }
+.vedit .ma-panel .ma-btn:not(.btn-primary):hover { border-color: var(--ve-accent); background: var(--ve-panel); }
+.vedit .ma-panel .ma-btn[aria-pressed="true"]:not(.btn-primary) { border-color: var(--ve-accent); background: var(--color-primary-soft, var(--ve-alt)); }
+.ma-panel input[type="text"], .ma-panel input[type="search"], .ma-panel input[type="number"], .ma-panel select, .ma-panel textarea {
+  min-height: 32px; padding: 2px 6px; border: 1px solid var(--ve-line); border-radius: var(--radius-sm, 4px); background: var(--ve-panel); color: var(--ve-ink); font: inherit; font-size: 0.85rem;
+}
+.ma-num { width: 5.5em; }
+.ma-name { flex: 1 1 6em; min-width: 5em; }
+.ma-note { flex: 1 1 100%; resize: vertical; }
+.ma-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ma-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 8px; border: 1px solid var(--ve-line); border-left: 4px solid var(--mk, var(--ve-line)); border-radius: var(--radius-sm, 4px); background: var(--ve-alt); }
+.ma-item--wrap, .ma-bins .ma-item { flex-wrap: wrap; }
+.ma-bins .ma-item .ma-grow { flex: 1 1 calc(100% - 40px); }
+.ma-bins .ma-item select { flex: 1 1 40%; min-width: 0; }
+.ma-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mk); flex: none; }
+.ma-color { border-left: 6px solid var(--mk, var(--ve-line)) !important; }
+.ma-hist .is-redo .ma-btn { opacity: 0.6; font-style: italic; }
+.vedit .ma-hist .ma-btn:not(.btn-primary) { width: 100%; text-align: left; justify-content: flex-start; }
+.vedit .ma-hist .ma-btn[aria-current="step"]:not(.btn-primary) { border-color: var(--ve-accent); font-weight: 600; }
+.ma-kbd { font-family: ui-monospace, monospace; min-width: 7em; }
+.ma-angles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.ma-angle { display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 2px solid var(--ve-line); border-radius: var(--radius-sm, 4px); background: var(--ve-alt); color: var(--ve-ink); font-size: 0.8rem; text-align: left; cursor: pointer; }
+.ma-angle canvas { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 2px; }
+.ma-angle:hover { border-color: var(--ve-accent); }
+.ma-curves__cv { width: 100%; max-width: 760px; height: auto; aspect-ratio: 560 / 190; border: 1px solid var(--ve-line); border-radius: var(--radius-sm, 4px); background: var(--ve-panel); touch-action: none; cursor: crosshair; }
+.ma-panel :is(button, input, select, textarea, canvas):focus-visible { outline: 2px solid var(--ve-accent); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .ma-panel .ma-btn, .ma-panel input, .ma-panel select, .ma-checks label, .ma-angle { min-height: 44px; }
+  .ma-panel input[type="checkbox"] { width: 24px; height: 24px; }
+}

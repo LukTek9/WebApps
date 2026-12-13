@@ -6,4 +6,5 @@
 export default [
 'base-adjust',
 'simple-title',
+'montage-avance',
 ];
