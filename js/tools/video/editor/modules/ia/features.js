@@ -47,11 +47,14 @@ export async function transcribe(editor, rt, { language = 'fr', clipId } = {}) {
       .map((c) => ({ id: uid('cue'), start: Math.max(clip.start, c.start), end: Math.min(end, c.end), text: c.text }))
       .sort((a, b) => a.start - b.start);
     if (!cues.length) throw new Error('Aucune parole détectée.');
+    const n0 = editor.history.undoStack.length;
     editor.mutate('Sous-titres automatiques', (p) => {
       const e = ext(p);
       e.subtitleTracks = e.subtitleTracks.filter((t) => t.clipId !== clip.id);
       e.subtitleTracks.push({ id: uid('sub'), name: `Sous-titres — ${clip.name || 'clip'}`, lang: language, clipId: clip.id, mediaId: clip.mediaId, cues });
     });
+    showSubtitles(editor, editor.project.ext.ia.subtitleTracks.at(-1));
+    squash(editor, n0, 'Sous-titres automatiques');
     editor.ui.toast(`${cues.length} sous-titre(s) créé(s).`);
     return cues.length;
   });
@@ -66,6 +69,30 @@ function stamp(sec, comma) {
 export function subtitlesToText(track, vtt = false) {
   const body = track.cues.map((c, i) => `${vtt ? '' : `${i + 1}\n`}${stamp(c.start, !vtt)} --> ${stamp(c.end, !vtt)}\n${c.text}\n`).join('\n');
   return vtt ? `WEBVTT\n\n${body}` : body;
+}
+
+/**
+ * Incruste une piste dans l'image (aperçu + export) via le générateur « Sous-titres » du module
+ * transitions-titres, sans le modifier : un clip générateur par piste, retrouvé par track.genClipId.
+ * Sans ce module, les sous-titres restent exportables en SRT/VTT.
+ */
+/** Fusionne les entrées d'historique ajoutées depuis n0 en une seule (un seul « Annuler »). */
+export function squash(editor, n0, label) {
+  const h = editor.history, added = h.undoStack.splice(n0);
+  if (added.length) h.undoStack.push({ label, before: added[0].before, after: added.at(-1).after });
+}
+
+export function showSubtitles(editor, track) {
+  const M = 'transitions-titres';
+  if (!track || !editor.registry.commands.has(`${M}.subtitles-add`)) return null;
+  const gen = editor.project.clips.find((c) => c.id === track.genClipId && c.generator?.type === `${M}.subtitles`);
+  if (gen) {
+    editor.exec(`${M}.subtitles-set`, { clipId: gen.id, cues: track.cues.map((c) => ({ start: c.start - gen.start, end: c.end - gen.start, text: c.text })), label: 'Sous-titres automatiques' });
+    return gen.id;
+  }
+  const id = editor.exec(`${M}.subtitles-add`, { text: subtitlesToText(track) });
+  if (id) editor.mutate('Sous-titres automatiques', (p) => { const t = p.ext.ia.subtitleTracks.find((x) => x.id === track.id); if (t) t.genClipId = id; });
+  return id;
 }
 
 /* ---------- Détourage du sujet (segmentation) ---------- */
@@ -99,7 +126,7 @@ export async function isolateSubject(editor, rt, { clipId, step = 0.25, mode = '
     const boxes = [];
     for (let i = 0; i < times.length; i++) {
       job.throwIfCancelled();
-      boxes.push(maskBox(await engine.segment(await clipFrame(editor, clip, times[i], 256))));
+      boxes.push(maskBox(await engine.segment(await clipFrame(editor, clip, times[i], 256), { signal: job.signal })));
       job.progress((i + 1) / times.length);
     }
     const ok = fill(boxes);
@@ -137,7 +164,7 @@ export async function smartCrop(editor, rt, { clipId, step = 0.5, tight = 0.5 } 
     const found = [];
     for (let i = 0; i < times.length; i++) {
       job.throwIfCancelled();
-      const dets = (await engine.detect(await clipFrame(editor, clip, times[i], 320)))
+      const dets = (await engine.detect(await clipFrame(editor, clip, times[i], 320), { signal: job.signal }))
         .filter((d) => d.score >= 0.5)
         .sort((a, b) => (b.label === 'face') - (a.label === 'face') || b.w * b.h - a.w * a.h);
       found.push(dets[0] || null);
@@ -236,7 +263,7 @@ export async function upscale(editor, rt, { clipId } = {}) {
     job.phase('Lecture de l’image');
     const src = await clipFrame(editor, clip, local, 1280);
     job.phase('Amélioration de l’image');
-    const out = await engine.upscale(src, { signal: job.signal });
+    const out = await engine.upscale(src, { signal: job.signal, onProgress: job.progress });
     job.throwIfCancelled();
     const cv = new OffscreenCanvas(out.width, out.height);
     cv.getContext('2d').putImageData(out, 0, 0);

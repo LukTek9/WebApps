@@ -115,7 +115,9 @@ export async function phase1() {
 
     // Module chargé
     ok('module ia chargé (commandes, effet, panneau, schéma)', ['transcribe', 'segment', 'crop', 'denoise', 'upscale', 'scenes'].every((c) => ed.registry.commands.has(`ia.${c}`)) && ed.registry.effects.has('ia.subject') && ed.registry.panels.has('ia.panel') && Array.isArray(ed.project.ext.ia?.subtitleTracks));
-    ok('aucun modèle activé par défaut (rien d’inscrit, rien de téléchargeable)', ['transcribe', 'segment', 'detect', 'denoise', 'upscale'].every((f) => rt.status(f) === 'missing') && rt.status('scenes') === 'local' && [...ed.registry.models.keys()].every((k) => !k.startsWith('ia.')));
+    const iaModels = [...ed.registry.models.values()].filter((m) => m.id.startsWith('ia.'));
+    const HOSTS = ['cdn.jsdelivr.net', 'huggingface.co', 'storage.googleapis.com'];
+    ok('vrais modèles branchés au démarrage (5 fonctions), hébergeurs publics autorisés, rien téléchargé', ['transcribe', 'segment', 'detect', 'denoise', 'upscale'].every((f) => rt.status(f) === 'ready' && rt.backends.get(f).pack?.files.every((x) => HOSTS.includes(new URL(x.url).host) && x.sha256.length === 44 && !/@latest/.test(x.url))) && rt.status('scenes') === 'local' && iaModels.length === 5 && (await (await caches.open('vedit-models-v1')).keys()).length === 0, iaModels.map((m) => m.name).join(', '));
 
     // Média de test
     const [mid] = await ed.importFiles([await makeVideo()]);
@@ -128,12 +130,15 @@ export async function phase1() {
     await sleep(100);
     const cards = document.querySelectorAll('.ia .ia-card');
     const btns = [...document.querySelectorAll('.ia .ia-card > .btn-primary')];
-    ok('panneau IA : 6 fonctions, boutons de modèle désactivés tant qu’aucun modèle n’est activé', cards.length === 6 && btns.filter((b) => b.disabled).length === 5 && !btns.at(-1).disabled, `${cards.length} cartes, ${btns.filter((b) => b.disabled).length} désactivés`);
+    ok('panneau IA : 6 fonctions actives, nom et taille de chaque modèle affichés', cards.length === 6 && btns.every((b) => !b.disabled) && [...document.querySelectorAll('.ia-card__model')].filter((p) => /Mo|Ko/.test(p.textContent)).length === 5, `${cards.length} cartes`);
+    const realTranscribe = rt.backends.get('transcribe');
+    rt.backends.delete('transcribe');
 
     // Fonction sans backend : erreur propre, projet intact
     const before = JSON.stringify(ed.project);
     const r0 = await feat.transcribe(ed, rt, {});
     ok('fonction sans modèle activé : message d’erreur, projet intact', r0 === undefined && toasts.some(([m, k]) => k === 'error' && /pas encore disponible/.test(m)) && JSON.stringify(ed.project) === before);
+    rt.register('transcribe', realTranscribe);
 
     // Détection de scènes (réelle, sans modèle)
     ed.select([vclip.id]);
@@ -277,7 +282,7 @@ export async function phase2() {
     ok('reprise : sous-titres, marqueurs de scènes et effet conservés', p.id === want.id && p.ext.ia.subtitleTracks[0]?.cues.length === want.cues && p.markers.filter((m) => m.source?.startsWith('ia.scenes')).length === want.markers && p.clips.filter((c) => c.effects.some((f) => f.type === 'ia.subject')).length === want.fxCount);
     ok('reprise : son nettoyé et image améliorée rechargés depuis le stockage', p.media.length === want.media && ed.missing.size === 0 && p.media.every((m) => ed.pool.has(m.id)));
     const rt = (await import(`${ED}modules/ia/index.js`)).rtOf(ed);
-    ok('reprise : aucun modèle activé tant qu’aucun moteur n’est branché', rt.status('transcribe') === 'missing');
+    ok('reprise : vrais modèles rebranchés au démarrage', rt.status('transcribe') === 'ready' && !!rt.backends.get('transcribe').pack);
     rt.register('transcribe', stubs.transcribe);
     let asked = 0; const realConfirm = ed.ui.confirm; ed.ui.confirm = async () => { asked++; return true; };
     const net0 = net.calls;

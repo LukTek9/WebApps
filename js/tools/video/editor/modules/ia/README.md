@@ -4,16 +4,50 @@
 | --- | --- |
 | `index.js` | déclaration du module : schéma, effet « Sujet isolé », commandes, menu « IA », panneau « IA » |
 | `runtime.js` | couche d'abstraction : fonctions, backends (modèle + moteur), tâche unique annulable avec progression |
+| `assets.js` | fichiers des vrais modèles (URL figées, taille, SHA-256) ; téléchargement confirmé, vérifié, annulable, mis en cache |
+| `engines.js` | les cinq vrais moteurs, chacun dans son Worker (annuler = arrêter le Worker) |
+| `worker.js` | Worker module : charge bibliothèque + modèle depuis des URL blob: (aucun accès réseau), calcule |
 | `features.js` | les six fonctions (lecture du clip → moteur → écriture annulable dans le projet) |
 | `frames.js` | images et son d'un clip (échantillonnage, rééchantillonnage 16 kHz, WAV) |
 | `style.css` | styles du panneau (classes `ia-*`) |
 
-Tests : `node tests/editor/ia.mjs` (moteurs factices, réseau simulé : aucun vrai téléchargement).
+Tests : `node tests/editor/ia.mjs` (moteurs factices, réseau simulé : aucun vrai téléchargement) ;
+`node tests/editor/ia.mjs --real <dossier>` ajoute les VRAIS modèles (≈ 470 Mo téléchargés dans un profil
+temporaire supprimé à la fin) sur `<dossier>/parole.wav` (parole française) et `<dossier>/portrait.jpg` (une personne
+de face), avec mesure des vitesses. Chaque fonction a un délai maximal (au-delà : échec signalé, Worker arrêté,
+fonction suivante) ; les résultats s'affichent au fil de l'eau et un navigateur arrêté fait échouer la suite aussitôt.
+Côté outil, un téléchargement sans données pendant 60 s échoue avec un message (`STALL_MS`).
 
-## Brancher un modèle
+## Modèles (téléchargés à la demande, confirmation nom + taille, contrôle SHA-256, calcul local)
 
-Aucune URL réelle n'est codée dans cette version : les cinq fonctions à modèle affichent « Modèle pas encore
-activé ». Seule la détection de scènes (calcul local) fonctionne sans téléchargement. Pour brancher un moteur :
+| Fonction | Modèle | Bibliothèque | Licence |
+| --- | --- | --- | --- |
+| Sous-titres | Whisper small (défaut), base ou tiny, ONNX q8 (`onnx-community/whisper-*`, révision figée) | transformers.js 4.3.2 + onnxruntime-web (WASM CPU) | Apache-2.0 / MIT |
+| Détourage | MediaPipe `selfie_segmenter` (float16, v1) | `@mediapipe/tasks-vision` 0.10.35 | Apache-2.0 |
+| Recadrage | `blaze_face_short_range` + `efficientdet_lite2` float16 (personne si aucun visage) | `@mediapipe/tasks-vision` 0.10.35 | Apache-2.0 |
+| Débruitage | RNNoise (modèle 0.2, intégré) | `@jitsi/rnnoise-wasm` 0.2.1 | Apache-2.0 + BSD-3 |
+| Résolution | Swin2SR classique ×2 (défaut) ou léger ×2 (fp32, tuiles de 128 px) | transformers.js 4.3.2 | Apache-2.0 |
+
+MediaPipe reste en 0.10.x : les versions 1.x envoient des statistiques d'usage à `odml.pa.googleapis.com`.
+De plus, `worker.js` bloque tout accès réseau (fetch, XHR, WebSocket, EventSource, WebTransport) sauf `blob:`/`data:` :
+les bibliothèques ne reçoivent que des octets déjà vérifiés et ne peuvent rien envoyer.
+
+URL, tailles et empreintes : `assets.js`. Mono-thread (pas de SharedArrayBuffer). Le cache Storage
+`vedit-models-v1` garde les fichiers ; transformers.js et onnxruntime ne sont téléchargés qu'une fois pour Whisper
+et Swin2SR. Sous-titres : en plus de `project.ext.ia`, un clip générateur « Sous-titres » du module
+`transitions-titres` est créé (ou mis à jour) pour l'incrustation dans l'aperçu et l'export.
+
+Limite : le détourage pose une ellipse animée (effet `ia.subject`) calée sur le vrai masque, pas le masque
+lui-même : l'API des effets ne transmet que des nombres et des couleurs au shader, pas de texture.
+
+Limite : Swin2SR en WASM mono-thread est lent (Pentium Gold 7505, 2 cœurs : léger 34 s pour une image 320×240
+au calme, 8 min machine chargée ; classique ≈ 6× plus lent). Un usage confortable en 1080p demande WebGPU
+(onnxruntime « asyncify ») ou le multi-thread (en-têtes COOP/COEP), non branchés ici. Mémoire : les Workers
+partagent le processus de la page ; avec peu de RAM, garder un seul gros modèle chargé à la fois.
+
+## Brancher un autre modèle
+
+Les vrais moteurs sont branchés au démarrage (`installEngines`). Pour en remplacer un :
 
 ```js
 editor.ia.register('transcribe', {
