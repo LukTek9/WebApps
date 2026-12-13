@@ -80,6 +80,26 @@ void main() { vec4 c = texture(u_src, v_uv); outColor = vec4(1.0 - c.rgb, c.a); 
 Plusieurs passes : `shader: [passe0, passe1]` (`u_src` = sortie précédente, `u_orig` = entrée de l'effet).
 Couleurs non prémultipliées, repère GL (origine en bas à gauche).
 
+### Textures (LUT 3D, masques, motifs)
+
+`textures: { <nom>: descripteur }` sur un effet (et sur un masque) déclare `uniform sampler2D u_<nom>` ou
+`uniform highp sampler3D u_<nom>`. Descripteur statique `{ type: '2d' | '3d', data, width, height, depth? | size,
+filter?: 'linear' | 'nearest', wrap?: 'clamp' | 'repeat' }`, image `{ type: '2d', image }` (ImageBitmap, canvas…), ou
+dynamique `{ type, get(ctx) }` → descripteur (ou promesse), `ctx = { clip, fx, values, time, width, height, project, scale }`.
+
+- `data` : `Uint8Array` (8 bits) ou `Float32Array` (flottant 16 bits, filtrable : LUT exactes) ; canaux = longueur /
+  nombre de texels (1 à 4). 2D : première ligne = haut de l'image. 3D : index `r + g·N + b·N²` (ordre des `.cube`).
+- La texture est envoyée au GPU une fois par objet descripteur ; renvoyer le même objet = aucun envoi. Pour un
+  contenu modifié en place (canvas), incrémenter `version`.
+- Avec une texture 3D, l'en-tête fournit `vec3 ve_lut3d(highp sampler3D t, vec3 c)` (échantillonnage aux centres des
+  texels). Les tableaux GLSL constants (LUT dans le shader) cassent ANGLE/Direct3D : passer par une texture.
+
+```js
+api.effect({ id: 'lut', name: 'LUT', params: [],
+  textures: { lut: { type: '3d', size: 33, data: table /* Float32Array 33³×3 */ } },
+  shader: 'void main() { vec4 c = texture(u_src, v_uv); outColor = vec4(ve_lut3d(u_lut, c.rgb), c.a); }' });
+```
+
 Transition : `glsl` définit `vec4 transition(vec4 under, vec4 over, float p, vec2 uv)` (p : 0 → 1 à l'entrée,
 1 → 0 à la sortie). Fusion : `glsl` définit `vec3 blend(vec3 src, vec3 dst)`.
 

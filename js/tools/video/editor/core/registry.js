@@ -9,6 +9,16 @@ const KINDS = ['effects', 'audioEffects', 'generators', 'transitions', 'blends',
 const ZONES = ['left', 'center', 'right', 'bottom'];
 const PARAM_TYPES = ['range', 'checkbox', 'color', 'select', 'text'];
 
+const NAME = /^[a-z][a-zA-Z0-9]*$/;
+
+/** Extensions d'un effet vidéo : textures (README, « Textures »). */
+function checkEffect(d, id) {
+  for (const [k, t] of Object.entries(d.textures || {})) {
+    if (!NAME.test(k)) throw new Error(`${id} : nom de texture invalide « ${k} » (lettres et chiffres).`);
+    if (!['2d', '3d'].includes(t?.type || '2d')) throw new Error(`${id} : texture « ${k} » de type inconnu (2d ou 3d).`);
+  }
+}
+
 function checkParams(params, where) {
   for (const p of params || []) {
     if (!p.key || !/^[a-z][a-zA-Z0-9]*$/.test(p.key)) throw new Error(`${where} : clé de paramètre invalide « ${p.key} » (lettres et chiffres).`);
@@ -41,9 +51,10 @@ export class Registry {
     };
     return {
       moduleId,
-      /** Effet vidéo : { id, name, category?, params, shader (string | string[] multi-passes) }. */
+      /** Effet vidéo : { id, name, category?, params, shader (string | string[] multi-passes), textures? }. */
       effect: (def) => add('effects', def, (d, id) => {
         if (!d.shader) throw new Error(`${id} : shader GLSL manquant.`);
+        checkEffect(d, id);
       }),
       /** Effet audio : { id, name, params, create(ctx, values) → { input, output, set(values) } }. */
       audioEffect: (def) => add('audioEffects', def, (d, id) => { if (typeof d.create !== 'function') throw new Error(`${id} : create() manquant.`); }),

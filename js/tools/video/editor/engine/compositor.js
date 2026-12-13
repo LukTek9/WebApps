@@ -26,6 +26,18 @@ void main() { outColor = texture(u_src, vec2(v_uv.x, 1.0 - v_uv.y)); }`;
 const COPY_FS = `${HEAD}uniform sampler2D u_src;
 void main() { outColor = vec4(texture(u_src, v_uv).rgb, 1.0); }`;
 
+/** Échantillonne une LUT 3D (texture N×N×N) aux centres des texels : exacte pour une table linéaire. */
+const LUT3D_GLSL = 'vec3 ve_lut3d(highp sampler3D t, vec3 c) { vec3 n = vec3(textureSize(t, 0)); return texture(t, (clamp(c, 0.0, 1.0) * (n - 1.0) + 0.5) / n).rgb; }';
+
+/** Déclarations GLSL des textures d'une définition (u_<nom> : sampler2D ou sampler3D). */
+function textureUniforms(def) {
+  const list = Object.entries(def?.textures || {});
+  if (!list.length) return '';
+  const lines = list.map(([k, t]) => `uniform ${t?.type === '3d' ? 'highp sampler3D' : 'sampler2D'} u_${k};`);
+  if (list.some(([, t]) => t?.type === '3d')) lines.push(LUT3D_GLSL);
+  return `${lines.join('\n')}\n`;
+}
+
 /** Déclarations GLSL des paramètres d'une définition (range/checkbox/select → float, color → vec3). */
 function paramUniforms(def) {
   return (def?.params || []).filter((p) => p.type !== 'text').map((p) => `uniform ${p.type === 'color' ? 'vec3' : 'float'} u_${p.key};`).join('\n');
@@ -51,6 +63,9 @@ export class Compositor {
     this.free = new Map();       // cibles de rendu libres par taille
     this.used = [];
     this.imageTex = new Map();   // textures d'images fixes (par média)
+    this.texCache = new WeakMap(); // descripteur de texture d'un module → { tex, version }
+    this.dummies = {};
+    this.texGc = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry((tex) => { if (!gl.isContextLost()) gl.deleteTexture(tex); }) : null;
     this.srcTex = [];
     this.genCanvas = [];
     const buf = gl.createBuffer();
@@ -136,7 +151,7 @@ export class Compositor {
     let unit = 0;
     for (const [name, tex] of Object.entries(textures)) {
       gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (tex?.target) gl.bindTexture(tex.target, tex.tex); else gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.uniform1i(this.#u(p, name), unit++);
     }
     for (const [name, v] of Object.entries(uniforms)) {
@@ -166,7 +181,78 @@ export class Compositor {
 
   effectShader(def, pass) {
     const src = Array.isArray(def.shader) ? def.shader[pass] : def.shader;
-    return `${HEAD}uniform sampler2D u_src;\nuniform sampler2D u_orig;\nuniform vec2 u_res;\nuniform float u_time;\nuniform int u_pass;\n${paramUniforms(def)}\n${src}`;
+    return `${HEAD}uniform sampler2D u_src;\nuniform sampler2D u_orig;\nuniform vec2 u_res;\nuniform float u_time;\nuniform int u_pass;\n${paramUniforms(def)}\n${textureUniforms(def)}${src}`;
+  }
+
+  /** Texture vide 1×1 : un sampler sans données ne doit pas retomber sur l'unité 0 (types de samplers mélangés). */
+  #dummy(is3d) {
+    const gl = this.gl, key = is3d ? '3d' : '2d';
+    if (!this.dummies[key]) {
+      const tex = gl.createTexture(), target = is3d ? gl.TEXTURE_3D : gl.TEXTURE_2D;
+      gl.bindTexture(target, tex);
+      if (is3d) gl.texImage3D(target, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      else gl.texImage2D(target, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      this.dummies[key] = tex;
+    }
+    return this.dummies[key];
+  }
+
+  /**
+   * Texture GL d'un descripteur de module, envoyée une fois puis réutilisée tant que l'objet et sa `version`
+   * ne changent pas. Descripteur : { data: Uint8Array | Float32Array, width, height, depth? (ou size : cube) }
+   * ou { image: TexImageSource } (2D) ; filter?: 'linear' | 'nearest' ; wrap?: 'clamp' | 'repeat' ; version?.
+   * Canaux = longueur / nombre de texels (1 à 4). Float32Array → flottant 16 bits (filtrable).
+   * 2D : première ligne = haut de l'image (comme ImageData). 3D : index = r + g·N + b·N² (ordre .cube).
+   */
+  texture(d, is3d = false) {
+    const gl = this.gl, target = is3d ? gl.TEXTURE_3D : gl.TEXTURE_2D;
+    if (!d || typeof d !== 'object') return { tex: this.#dummy(is3d), target };
+    const version = d.version ?? 0;
+    const hit = this.texCache.get(d);
+    if (hit && hit.version === version) return { tex: hit.tex, target };
+    const tex = hit?.tex || gl.createTexture();
+    gl.bindTexture(target, tex);
+    const filter = d.filter === 'nearest' ? gl.NEAREST : gl.LINEAR, wrap = d.wrap === 'repeat' ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_T, wrap);
+    if (is3d) gl.texParameteri(target, gl.TEXTURE_WRAP_R, wrap);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !is3d);
+    try {
+      if (d.data) {
+        const w = d.width ?? d.size, h = d.height ?? d.size, z = is3d ? (d.depth ?? d.size) : 1;
+        const ch = d.data.length / (w * h * z);
+        if (![1, 2, 3, 4].includes(ch)) throw new Error(`Texture : ${d.data.length} valeurs pour ${w}×${h}${is3d ? `×${z}` : ''} texels.`);
+        const float = d.data instanceof Float32Array;
+        const fmt = [gl.RED, gl.RG, gl.RGB, gl.RGBA][ch - 1];
+        const ifmt = (float ? [gl.R16F, gl.RG16F, gl.RGB16F, gl.RGBA16F] : [gl.R8, gl.RG8, gl.RGB8, gl.RGBA8])[ch - 1];
+        const type = float ? gl.FLOAT : gl.UNSIGNED_BYTE;
+        if (is3d) gl.texImage3D(target, 0, ifmt, w, h, z, 0, fmt, type, d.data);
+        else gl.texImage2D(target, 0, ifmt, w, h, 0, fmt, type, d.data);
+      } else if (d.image && !is3d) {
+        gl.texImage2D(target, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, d.image);
+      } else throw new Error('Texture : data (ou image en 2D) attendu.');
+    } finally {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    }
+    if (!hit) this.texGc?.register(d, tex);
+    this.texCache.set(d, { tex, version });
+    return { tex, target };
+  }
+
+  /** Textures d'une définition pour un rendu : { u_<nom>: { tex, target } } ; `get(ctx)` peut être asynchrone. */
+  async defTextures(def, ctx) {
+    const out = {};
+    for (const [k, t] of Object.entries(def?.textures || {})) {
+      const d = typeof t?.get === 'function' ? await t.get(ctx) : t;
+      out[`u_${k}`] = this.texture(d, t?.type === '3d');
+    }
+    return out;
   }
 
   compositeShader(blendDef, transDef) {
@@ -245,9 +331,9 @@ void main() {
       const bg = hexToVec3(background);
       gl.clearColor(bg[0], bg[1], bg[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      layers.forEach((clip, i) => {
-        const s = sources[i];
-        if (!s) return;
+      for (let i = 0; i < layers.length; i++) {
+        const clip = layers[i], s = sources[i];
+        if (!s) continue;
         // 1. Source → texture
         let tex;
         if (s.image) {
@@ -269,12 +355,14 @@ void main() {
           if (!fx.enabled) continue;
           const def = reg.effects.get(fx.type);
           if (!def) continue;
-          const uniforms = { ...Compositor.paramUniformValues(def, paramValues(fx, local)), u_res: [lw, lh], u_time: local };
+          const values = paramValues(fx, local);
+          const uniforms = { ...Compositor.paramUniformValues(def, values), u_res: [lw, lh], u_time: local };
+          const texs = def.textures ? await this.defTextures(def, { clip, fx, values, time: local, width: lw, height: lh, project, scale }) : {};
           const passes = Array.isArray(def.shader) ? def.shader.length : 1;
           const orig = layer;
           for (let pass = 0; pass < passes; pass++) {
             const out = this.#target(lw, lh);
-            this.#draw(this.effectShader(def, pass), out, { u_src: layer.tex, u_orig: orig.tex }, { ...uniforms, u_pass: pass });
+            this.#draw(this.effectShader(def, pass), out, { u_src: layer.tex, u_orig: orig.tex, ...texs }, { ...uniforms, u_pass: pass });
             layer = out;
           }
         }
@@ -296,7 +384,7 @@ void main() {
           u_opacity: Number(tr.opacity ?? 1), u_progress: Math.min(1, Math.max(0, progress)),
         });
         acc = out;
-      });
+      }
       this.#draw(COPY_FS, null, { u_src: acc.tex });
       this.last = acc;
       this.#releaseAll(acc);
