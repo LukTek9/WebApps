@@ -58,7 +58,9 @@ function toAnnexB(u8) {
 
 async function init(m) {
   importScripts(URL.createObjectURL(new Blob([m.js], { type: 'text/javascript' })));
-  M = await self.HEVCDecoderModule({ wasmBinary: m.wasm });
+  // Le module n'accepte pas wasmBinary : on lui désigne les octets vérifiés par une URL blob.
+  const wasmUrl = URL.createObjectURL(new Blob([m.wasm], { type: 'application/wasm' }));
+  try { M = await self.HEVCDecoderModule({ locateFile: () => wasmUrl }); } finally { URL.revokeObjectURL(wasmUrl); }
   const w = (name, ret, args) => M.cwrap(name, ret, args);
   api = {
     create: w('hevc_decoder_create', 'number', []),
