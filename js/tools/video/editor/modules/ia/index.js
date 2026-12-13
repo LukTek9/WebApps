@@ -26,7 +26,7 @@ void main() {
 
 const CARDS = [
   { fn: 'transcribe', icon: 'captions', hint: 'Transcrit la voix du clip et crée une piste de sous-titres.', cmd: 'transcribe', button: 'Générer les sous-titres' },
-  { fn: 'segment', icon: 'scan-person', hint: 'Isole le sujet du clip (effet « Sujet isolé » animé).', cmd: 'segment', button: 'Détourer le sujet' },
+  { fn: 'segment', icon: 'scan-face', hint: 'Isole le sujet du clip (effet « Sujet isolé » animé).', cmd: 'segment', button: 'Détourer le sujet' },
   { fn: 'detect', icon: 'crop', hint: 'Suit le visage ou la personne et recadre en animant la position et le zoom.', cmd: 'crop', button: 'Recadrer automatiquement' },
   { fn: 'denoise', icon: 'audio-lines', hint: 'Supprime le bruit de fond de la voix ; crée un nouveau son (annulable).', cmd: 'denoise', button: 'Débruiter la voix' },
   { fn: 'upscale', icon: 'maximize-2', hint: 'Agrandit l’image à la tête de lecture et l’ajoute à la timeline.', cmd: 'upscale', button: 'Améliorer l’image courante' },
