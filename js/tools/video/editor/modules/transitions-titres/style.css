@@ -1,0 +1,30 @@
+/* Module transitions-titres : classes préfixées tt-. */
+.tt-panel .ve-kf { display: none; } /* les paramètres de transition ne s'animent pas */
+.tt-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--space-1); }
+.tt-tile {
+  width: 100%; min-height: 44px; padding: var(--space-1) var(--space-2); text-align: left; cursor: pointer;
+  border: 1px solid var(--ve-line); border-radius: var(--radius-sm); background: var(--ve-panel); color: var(--ve-ink); font: inherit; font-size: 0.85rem;
+}
+.tt-tile:hover { border-color: var(--ve-accent); background: var(--color-primary-soft); color: var(--ve-ink); }
+.tt-tile:focus-visible, .tt-seg__btn:focus-visible, .tt-handle:focus-visible { outline: 3px solid var(--ve-accent); outline-offset: 1px; }
+.tt-seg { display: inline-flex; border: 1px solid var(--ve-line); border-radius: var(--radius-sm); overflow: hidden; }
+.tt-seg__btn { min-height: 36px; padding: 0 var(--space-3); border: 0; background: var(--ve-panel); color: var(--ve-ink); font: inherit; }
+.tt-seg__btn[aria-checked="true"] { background: var(--ve-accent); color: var(--color-text-on-primary); }
+.tt-bar { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.tt-cues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.tt-cue { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--ve-line); border-radius: var(--radius-sm); background: var(--ve-alt); }
+.tt-cue__times { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
+.tt-cue__times .ve-num { width: 6.5em; }
+.tt-cue textarea { width: 100%; resize: vertical; }
+.tt-fonts { list-style: none; margin: 0; padding: 0; }
+.tt-fonts li { padding: 2px 0; font-size: 1.1rem; }
+/* Poignées de transition sur les clips de la timeline */
+.tt-handle {
+  position: absolute; top: 0; bottom: 0; z-index: 2; min-width: 6px; cursor: ew-resize;
+  background: linear-gradient(to var(--tt-to, right), rgba(17, 24, 39, 0.55), rgba(17, 24, 39, 0.1));
+}
+.tt-handle--in { left: 0; --tt-to: left; border-right: 2px solid #111827; }
+.tt-handle--out { right: 0; --tt-to: right; border-left: 2px solid #111827; }
+.tt-handle__grip { position: absolute; top: 50%; width: 10px; height: 22px; margin-top: -11px; border-radius: 3px; background: #fff; border: 2px solid #111827; }
+.tt-handle--in .tt-handle__grip { right: -6px; }
+.tt-handle--out .tt-handle__grip { left: -6px; }
