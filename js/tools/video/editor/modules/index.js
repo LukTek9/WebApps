@@ -10,4 +10,5 @@ export default [
 'effets-video',
 'transitions-titres',
 'audio',
+'montage-avance',
 ];
