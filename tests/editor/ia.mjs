@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import { join, extname, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { stopBrowser } from './harness.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const arg = (name, def) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : def; };
@@ -233,9 +234,10 @@ async function main() {
     cdp.ws.close();
   } finally {
     closing = true;
-    browser.kill();
+    // Edge survit à son lanceur sous Windows : arbre de processus + processus de son profil, port libéré.
+    await stopBrowser(browser, profile, dbgPort);
     server.close();
-    await sleep(500);
+    await sleep(300);
     await rm(profile, { recursive: true, force: true }).catch(() => {});
   }
   console.log(failures.length ? `\n${failures.length} échec(s).` : '\nTous les tests passent.');

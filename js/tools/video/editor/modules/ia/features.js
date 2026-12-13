@@ -5,6 +5,7 @@
 import { clipDuration, clipEnd, splitClip } from '../../core/project.js';
 import { uid, clamp } from '../../core/util.js';
 import { clipFrame, sampleTimes, clipPcm, encodeWav } from './frames.js';
+import { saveSeg } from './masks.js';
 
 export const SCHEMA_VERSION = 1;
 export const defaultExt = () => ({ subtitleTracks: [] });
@@ -107,6 +108,14 @@ export function maskBox({ width, height, mask }, threshold = 128, minArea = 0.00
   return { x: x0 / width, y: y0 / height, w: (x1 + 1 - x0) / width, h: (y1 + 1 - y0) / height };
 }
 
+/** Masque w×h (Uint8Array) ramené à W×H au plus proche (le modèle rend d'ordinaire toujours la même taille). */
+function fitMask(r, W, H) {
+  if (r.width === W && r.height === H) return r.mask;
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[y * W + x] = r.mask[Math.floor((y * r.height) / H) * r.width + Math.floor((x * r.width) / W)];
+  return out;
+}
+
 /** Moyenne mobile sur 3 valeurs (lisse le tremblement des mesures image par image). */
 const smooth = (a) => a.map((_, i) => { const w = a.slice(Math.max(0, i - 1), i + 2); return w.reduce((s, v) => s + v, 0) / w.length; });
 
@@ -117,36 +126,43 @@ function fill(list) {
   return list.map((v) => (last = v || last));
 }
 
-export async function isolateSubject(editor, rt, { clipId, step = 0.25, mode = 'transparent' } = {}) {
+/**
+ * Détourage : le modèle segmente CHAQUE image du projet couverte par le clip ; le masque obtenu (masks.js) est rendu
+ * par le moteur comme masque de clip (fond transparent) ou masque inversé de l'effet caché « ia.fond » (fond coloré
+ * ou assombri). Les anciens projets gardent leur effet « Sujet isolé » (ellipse), toujours rendu.
+ * mode : 'transparent' | 'color' | 'dim' ; step : pas en secondes de timeline (défaut : une image du projet).
+ */
+export async function isolateSubject(editor, rt, { clipId, step, mode = 'transparent', size = 256 } = {}) {
   const clip = need(clipId ? editor.project.clips.find((c) => c.id === clipId) : targetClip(editor, 'video'), 'vidéo');
   return rt.run('segment', 'Détourage du sujet', async (job) => {
     const engine = await rt.engine('segment', job);
     job.phase('Analyse des images');
-    const times = sampleTimes(clip, step);
-    const boxes = [];
+    const fps = editor.project.settings.fps || 30;
+    // Une image du projet par pas (par index : la somme de pas flottants ajouterait une image en trop à la fin).
+    const times = step ? sampleTimes(clip, step) : Array.from({ length: Math.max(1, Math.round(clipDuration(clip) * fps)) }, (_, i) => +(i / fps).toFixed(6));
+    let W = 0, H = 0, frames = null, found = 0;
     for (let i = 0; i < times.length; i++) {
       job.throwIfCancelled();
-      boxes.push(maskBox(await engine.segment(await clipFrame(editor, clip, times[i], 256), { signal: job.signal })));
+      const r = await engine.segment(await clipFrame(editor, clip, times[i], size), { signal: job.signal });
+      if (!frames) { W = r.width; H = r.height; frames = new Uint8Array(times.length * W * H); }
+      frames.set(fitMask(r, W, H), i * W * H);
+      if (maskBox(r)) found++;
       job.progress((i + 1) / times.length);
     }
-    const ok = fill(boxes);
-    if (!ok[0]) throw new Error('Aucun sujet détecté dans ce clip.');
-    // Ellipse englobant la boîte du sujet (×1,3), repère GL (origine en bas à gauche).
-    const series = {
-      cx: smooth(ok.map((b) => b.x + b.w / 2)),
-      cy: smooth(ok.map((b) => 1 - (b.y + b.h / 2))),
-      rx: smooth(ok.map((b) => clamp((b.w / 2) * 1.3, 0.02, 1))),
-      ry: smooth(ok.map((b) => clamp((b.h / 2) * 1.3, 0.02, 1))),
-    };
-    const keyframes = Object.fromEntries(Object.entries(series).map(([k, v]) => [k, times.map((t, i) => ({ t, v: +v[i].toFixed(4) }))]));
+    if (!found) throw new Error('Aucun sujet détecté dans ce clip.');
+    job.phase('Enregistrement du masque');
+    const id = uid('seg');
+    await saveSeg(id, { w: W, h: H, times: times.map((t) => clip.in + t * clip.speed), frames });
+    job.throwIfCancelled();
+    const instance = (invert) => ({ id: uid('msk'), type: 'ia.sujet', enabled: true, mode: 'add', invert, params: { seuil: 0.5, douceur: 0.1 }, keyframes: {} });
     editor.mutate('Détourage du sujet', (p) => {
       const c = p.clips.find((x) => x.id === clip.id);
-      c.effects = c.effects.filter((f) => f.type !== 'ia.subject');
-      c.effects.push({
-        id: uid('fx'), type: 'ia.subject', enabled: true,
-        params: { cx: series.cx[0], cy: series.cy[0], rx: series.rx[0], ry: series.ry[0], soft: 0.08, mode, bg: '#00ff00', dim: 0.25 },
-        keyframes,
-      });
+      c.effects = c.effects.filter((f) => f.type !== 'ia.subject' && f.type !== 'ia.fond');
+      c.masks = (c.masks || []).filter((m) => m.type !== 'ia.sujet');
+      if (mode === 'transparent') c.masks.push(instance(false));
+      else c.effects.push({ id: uid('fx'), type: 'ia.fond', enabled: true, params: { mode, bg: '#00ff00', dim: 0.25 }, keyframes: {}, masks: [instance(true)] });
+      c.ext ||= {};
+      c.ext.ia = { ...(c.ext.ia || {}), seg: { id, n: times.length, w: W, h: H } };
     });
     return times.length;
   });

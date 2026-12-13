@@ -2,7 +2,8 @@
 
 | Fichier | Rôle |
 | --- | --- |
-| `index.js` | déclaration du module : schéma, effet « Sujet isolé », commandes, menu « IA », panneau « IA » |
+| `index.js` | déclaration du module : schéma, masque « Sujet (IA) », effets cachés, commandes, menu « IA », panneau « IA » |
+| `masks.js` | masques de détourage par image : mémoire + stockage local (OPFS), texture de masque du moteur |
 | `runtime.js` | couche d'abstraction : fonctions, backends (modèle + moteur), tâche unique annulable avec progression |
 | `assets.js` | fichiers des vrais modèles (URL figées, taille, SHA-256) ; téléchargement confirmé, vérifié, annulable, mis en cache |
 | `engines.js` | les cinq vrais moteurs, chacun dans son Worker (annuler = arrêter le Worker) |
@@ -37,8 +38,14 @@ URL, tailles et empreintes : `assets.js`. Mono-thread (pas de SharedArrayBuffer)
 et Swin2SR. Sous-titres : en plus de `project.ext.ia`, un clip générateur « Sous-titres » du module
 `transitions-titres` est créé (ou mis à jour) pour l'incrustation dans l'aperçu et l'export.
 
-Limite : le détourage pose une ellipse animée (effet `ia.subject`) calée sur le vrai masque, pas le masque
-lui-même : l'API des effets ne transmet que des nombres et des couleurs au shader, pas de texture.
+Détourage : le modèle segmente CHAQUE image du projet couverte par le clip (masque 256 px de grand côté, en niveaux
+de confiance). Les masques sont gardés hors du projet (trop gros pour le JSON) : mémoire de la page puis stockage
+privé du navigateur (OPFS, dossier `vedit-ia-masks`, gzip), et rendus par le moteur comme texture de masque
+(`api.mask` `ia.sujet`, réglages Seuil et Douceur des bords). Fond transparent : masque du clip ; fond coloré ou
+assombri : effet caché `ia.fond` limité au masque inversé. Limites : un projet ouvert sur une autre machine (fichier
+.json) n'a pas les masques (le clip reste entier, relancer « Détourer le sujet ») ; mémoire ≈ 50 Ko par image
+(1 min à 30 i/s ≈ 90 Mo) ; les anciens masques restent dans le stockage (historique d'annulation).
+Les projets existants gardent leur effet `ia.subject` (ellipse), toujours rendu mais retiré de la bibliothèque.
 
 Limite : Swin2SR en WASM mono-thread est lent (Pentium Gold 7505, 2 cœurs : léger 34 s pour une image 320×240
 au calme, 8 min machine chargée ; classique ≈ 6× plus lent). Un usage confortable en 1080p demande WebGPU
@@ -81,5 +88,6 @@ absolus sur la timeline : ils ne suivent pas le clip s'il est déplacé après l
 Autres écritures :
 - marqueurs de scènes : `project.markers[]` avec `source: 'ia.scenes:<clipId>'` ;
 - débruitage : `clip.ext.ia.originalMediaId` (son d'origine, pour « Son d'origine ») ;
-- détourage : effet `ia.subject` (ellipse animée `cx, cy, rx, ry`, repère GL 0..1) ;
+- détourage : `clip.ext.ia.seg = { id, n, w, h }` (masques dans `vedit-ia-masks/<id>`) + masque `ia.sujet` dans
+  `clip.masks` (fond transparent) ou dans `fx.masks` (inversé) de l'effet `ia.fond` ; ancien format : effet `ia.subject` ;
 - recadrage : images clés `x`, `y`, `scale` de `clip.transform`.

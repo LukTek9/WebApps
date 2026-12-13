@@ -6,6 +6,7 @@
 import { h, icon, refreshIcons, downloadBlob, fmtBytes, safeName, shortTime } from '../../core/util.js';
 import { IaRuntime, FUNCTIONS } from './runtime.js';
 import { installEngines, WHISPER, UPSCALE } from './engines.js';
+import { segTexture, SEG_GLSL } from './masks.js';
 import {
   defaultExt, SCHEMA_VERSION, transcribe, isolateSubject, smartCrop, denoise, restoreOriginalAudio, upscale, detectScenes, subtitlesToText, showSubtitles, squash,
 } from './features.js';
@@ -30,7 +31,7 @@ void main() {
 
 const CARDS = [
   { fn: 'transcribe', icon: 'captions', hint: 'Transcrit la voix du clip et crée une piste de sous-titres.', cmd: 'transcribe', button: 'Générer les sous-titres' },
-  { fn: 'segment', icon: 'scan-face', hint: 'Isole le sujet du clip (effet « Sujet isolé » animé).', cmd: 'segment', button: 'Détourer le sujet' },
+  { fn: 'segment', icon: 'scan-face', hint: 'Isole le sujet du clip avec un masque calculé pour chaque image.', cmd: 'segment', button: 'Détourer le sujet' },
   { fn: 'detect', icon: 'crop', hint: 'Suit le visage ou la personne et recadre en animant la position et le zoom.', cmd: 'crop', button: 'Recadrer automatiquement' },
   { fn: 'denoise', icon: 'audio-lines', hint: 'Supprime le bruit de fond de la voix ; crée un nouveau son (annulable).', cmd: 'denoise', button: 'Débruiter la voix' },
   { fn: 'upscale', icon: 'maximize-2', hint: 'Agrandit l’image à la tête de lecture et l’ajoute à la timeline.', cmd: 'upscale', button: 'Améliorer l’image courante' },
@@ -144,19 +145,42 @@ export default {
     // Données projet : pistes de sous-titres (schéma documenté dans README.md).
     api.schema({ version: SCHEMA_VERSION, defaults: defaultExt });
 
+    // Vrai masque par image (masks.js) : masque de clip (fond transparent) ou masque inversé de l'effet « ia.fond ».
+    api.mask({
+      id: 'sujet',
+      name: 'Sujet (IA)',
+      params: [
+        { key: 'seuil', label: 'Seuil', type: 'range', min: 0.05, max: 0.95, step: 0.01, default: 0.5 },
+        { key: 'douceur', label: 'Douceur des bords', type: 'range', min: 0.01, max: 0.5, step: 0.01, default: 0.1 },
+      ],
+      textures: { seg: { type: '2d', get: segTexture } },
+      glsl: SEG_GLSL,
+    });
+    const bgParams = [
+      { key: 'mode', label: 'Arrière-plan', type: 'select', options: [{ value: 'color', label: 'Couleur' }, { value: 'dim', label: 'Assombri' }], default: 'color' },
+      { key: 'bg', label: 'Couleur de fond', type: 'color', default: '#00ff00', hidden: (v) => v.mode !== 'color' },
+      { key: 'dim', label: 'Luminosité du fond', type: 'range', min: 0, max: 1, step: 0.01, default: 0.25, hidden: (v) => v.mode !== 'dim' },
+    ];
+    // Fond remplacé ou assombri hors du sujet (posé par « Détourer le sujet », avec le masque inversé) : pas dans la bibliothèque.
+    api.effect({
+      id: 'fond', name: 'Arrière-plan du sujet', category: 'IA', hidden: true, params: bgParams,
+      shader: 'void main() { vec4 c = texture(u_src, v_uv); outColor = u_mode < 0.5 ? vec4(u_bg, c.a) : vec4(c.rgb * u_dim, c.a); }',
+    });
+    // Ancien détourage (ellipse animée) : gardé pour les projets existants, plus proposé.
     api.effect({
       id: 'subject',
-      name: 'Sujet isolé',
+      name: 'Sujet isolé (ellipse)',
       category: 'IA',
+      hidden: true,
       params: [
-        { key: 'cx', label: 'Centre X', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5 },
-        { key: 'cy', label: 'Centre Y', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5 },
-        { key: 'rx', label: 'Largeur', type: 'range', min: 0.02, max: 1, step: 0.001, default: 0.4 },
-        { key: 'ry', label: 'Hauteur', type: 'range', min: 0.02, max: 1, step: 0.001, default: 0.4 },
-        { key: 'soft', label: 'Douceur des bords', type: 'range', min: 0.01, max: 0.5, step: 0.01, default: 0.08 },
+        { key: 'cx', label: 'Centre X', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5, group: 'Ellipse' },
+        { key: 'cy', label: 'Centre Y', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5, group: 'Ellipse' },
+        { key: 'rx', label: 'Largeur', type: 'range', min: 0.02, max: 1, step: 0.001, default: 0.4, group: 'Ellipse' },
+        { key: 'ry', label: 'Hauteur', type: 'range', min: 0.02, max: 1, step: 0.001, default: 0.4, group: 'Ellipse' },
+        { key: 'soft', label: 'Douceur des bords', type: 'range', min: 0.01, max: 0.5, step: 0.01, default: 0.08, group: 'Ellipse' },
         { key: 'mode', label: 'Arrière-plan', type: 'select', options: [{ value: 'transparent', label: 'Transparent' }, { value: 'color', label: 'Couleur' }, { value: 'dim', label: 'Assombri' }], default: 'transparent' },
-        { key: 'bg', label: 'Couleur de fond', type: 'color', default: '#00ff00' },
-        { key: 'dim', label: 'Luminosité du fond', type: 'range', min: 0, max: 1, step: 0.01, default: 0.25 },
+        { ...bgParams[1] },
+        { ...bgParams[2] },
       ],
       shader: SUBJECT_SHADER,
     });
