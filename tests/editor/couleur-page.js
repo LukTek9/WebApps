@@ -63,6 +63,29 @@ async function feature(name, type, params, point, check) {
   return after;
 }
 
+/** Rendu complet à t (RGBA, lignes de bas en haut). */
+async function frame(t = 1) {
+  const ed = editor();
+  await ed.renderPreview(t);
+  const gl = ed.compositor.gl, w = ed.compositor.width, h = ed.compositor.height, data = new Uint8Array(w * h * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  return data;
+}
+/** Écart maximal RVB d'un rendu à une référence (f : valeur attendue depuis la référence), valeurs au-delà de tol. */
+function gap(a, ref, f = (v) => v, tol = 1) {
+  let max = 0, n = 0;
+  for (let i = 0; i < a.length; i++) { if ((i & 3) === 3) continue; const d = Math.abs(a[i] - f(ref[i])); if (d > max) max = d; if (d > tol) n++; }
+  return { max, n };
+}
+/** Ancien format du module (version 1) : table 8 bits en base64. */
+const pack8 = (data) => btoa(String.fromCharCode(...Array.from(data, (v) => Math.round(Math.min(1, Math.max(0, v)) * 255))));
+function table(n, fn) {
+  const d = new Float32Array(n ** 3 * 3);
+  for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) d.set(fn(r / (n - 1), g / (n - 1), b / (n - 1)), (r + n * (g + n * b)) * 3);
+  return d;
+}
+
 function cube(n, fn) {
   const lines = ['TITLE "test"', `LUT_3D_SIZE ${n}`];
   for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) lines.push(fn(r / (n - 1), g / (n - 1), b / (n - 1)).map((v) => v.toFixed(6)).join(' '));
@@ -207,38 +230,57 @@ export async function phase1() {
     setParams(id, { amount: 0.5 });
     const half = await px('red');
     ok('LUT : intensité 50 %', near(half, [128, 128, 128], 6), fmt(half));
+    // Exactitude : LUT identité et inversion 33³ comparées au rendu sans LUT, sur toute l'image (rampes, arc-en-ciel).
+    resetAll();
+    const plain = await frame();
+    tl = performance.now();
+    const idI = await ed.exec('couleur.importer-lut', { name: 'identite.cube', text: cube(33, (r, g, b) => [r, g, b]) });
+    const gI = gap(await frame(), plain);
+    ok('LUT identité 33³ exacte (toute l’image, ±1)', gI.n === 0 && ed.project.ext.couleur.luts[idI].size === 33, `écart max ${gI.max}, ${gI.n} valeurs > 1 · ${Math.round(performance.now() - tl)} ms`);
+    resetAll();
+    await ed.exec('couleur.importer-lut', { name: 'inversion.cube', text: cube(33, (r, g, b) => [1 - r, 1 - g, 1 - b]) });
+    const gV = gap(await frame(), plain, (v) => 255 - v);
+    ok('LUT inversion 33³ exacte (toute l’image, ±1)', gV.n === 0, `écart max ${gV.max}, ${gV.n} valeurs > 1`);
+    // Table à cassure nette (impossible à approcher par un polynôme) : rendu = table, sans approximation.
+    resetAll();
+    await ed.exec('couleur.importer-lut', { name: 'seuil.cube', text: cube(17, (r, g, b) => [r > 0.5 ? 1 : 0, g, b]) });
+    const thr = await px('red'), thb = await px('blue');
+    ok('LUT 17³ à cassure (seuil du rouge) rendue sans approximation', near(thr, [255, 60, 60], 1) && near(thb, [0, 60, 200], 1), `${fmt(thr)} ${fmt(thb)}`);
     resetAll();
     tl = performance.now();
     const id33 = await ed.exec('couleur.importer-lut', { name: 'echange.cube', text: cube(33, (r, g, b) => [b, g, r]) });
     const sw = await px('red');
-    ok('LUT .cube 33³ (rouge ↔ bleu ; table gardée en 17³)', near(sw, [60, 60, 200], 6) && ed.project.ext.couleur.luts[id33].size === 17, `${fmt(sw)} · ${Math.round(performance.now() - tl)} ms`);
+    ok('LUT .cube 33³ (rouge ↔ bleu ; table gardée en 33³)', near(sw, [60, 60, 200], 1) && ed.project.ext.couleur.luts[id33].size === 33, `${fmt(sw)} · ${Math.round(performance.now() - tl)} ms`);
+    resetAll();
+    tl = performance.now();
+    const id65 = await ed.exec('couleur.importer-lut', { name: 'identite65.cube', text: cube(65, (r, g, b) => [r, g, b]) });
+    const g65 = gap(await frame(), plain);
+    const l65 = ed.project.ext.couleur.luts[id65];
+    ok('LUT 65³ gardée en 65³, exacte', l65.size === 65 && !l65.data && g65.n === 0, `écart max ${g65.max} · ${(l65.f16.length / 1e6).toFixed(2)} Mo dans le projet · ${Math.round(performance.now() - tl)} ms`);
+    const lutText = document.getElementById('vd-panel-couleur-lut')?.textContent || '';
+    ok('panneau LUT : taille affichée, plus de message d’écart', !/écart/.test(lutText) && /33³/.test(lutText), lutText.slice(0, 120));
     resetAll();
     const n = 5, rows = ['0 256 512 768 1023'];
     for (let ri = 0; ri < n; ri++) for (let gi = 0; gi < n; gi++) for (let bi = 0; bi < n; bi++) rows.push([bi, gi, ri].map((v) => Math.round((v / (n - 1)) * 1023)).join(' '));
     await ed.exec('couleur.importer-lut', { name: 'echange.3dl', text: rows.join('\n') });
     const sw3 = await px('red');
-    ok('LUT .3dl (10 bits, rouge ↔ bleu)', near(sw3, [60, 60, 200], 6), fmt(sw3));
+    ok('LUT .3dl (10 bits, rouge ↔ bleu)', near(sw3, [60, 60, 200], 2), fmt(sw3));
     resetAll();
     await ed.exec('couleur.importer-lut', { name: 'gamma.cube', text: cube(33, (r, g, b) => [r, g, b].map((v) => v ** (1 / 2.2))) });
     const gm = await px('gray'), gr = await px('red');
     const want = (v) => Math.round(255 * (v / 255) ** (1 / 2.2));
-    ok('LUT non linéaire (gamma 1/2,2) fidèle', near(gm, [want(128), want(128), want(128)], 4) && near(gr, [want(200), want(60), want(60)], 4), `${fmt(gm)} ${fmt(gr)} attendu ${want(128)}, [${want(200)},${want(60)}]`);
-    // Projet enregistré sans coefficients (version précédente) : l'effet est reconstruit depuis la table.
+    ok('LUT non linéaire (gamma 1/2,2) fidèle', near(gm, [want(128), want(128), want(128)], 2) && near(gr, [want(200), want(60), want(60)], 3), `${fmt(gm)} ${fmt(gr)} attendu ${want(128)}, [${want(200)},${want(60)}]`);
+    // Ancien format (module v1 : table 8 bits + polynôme) : lu tel quel, et migré à l'ouverture.
     resetAll();
-    const src = Object.values(ed.project.ext.couleur.luts).find((l) => l.name === 'test' && l.size === 9) || Object.values(ed.project.ext.couleur.luts)[0];
-    ed.mutate('test : LUT ancienne', (p) => { p.ext.couleur.luts.lutancienne = { name: 'ancienne', size: src.size, data: src.data }; });
+    const v1 = { name: 'ancienne', size: 9, data: pack8(table(9, (r, g, b) => [1 - r, 1 - g, 1 - b])), coef: [0], sqrt: false, err: 0.4 };
+    ed.mutate('test : LUT ancienne', (p) => { p.ext.couleur.luts.lutancienne = v1; });
     ed.exec('couleur.appliquer-lut', { id: 'lutancienne' });
     const old = await px('red');
-    ok('LUT d’un projet sans coefficients reconstruite', ed.registry.effects.has('couleur.lutancienne') && fxOf(clipA(), 'lutancienne') && !near(old, orig.red, 10), fmt(old));
-    // Repli : shader refusé par le GPU → message, aucun effet ajouté, aucune erreur console.
-    resetAll();
-    const real = WebGL2RenderingContext.prototype.getProgramParameter;
-    WebGL2RenderingContext.prototype.getProgramParameter = function (prog, pname) { return pname === this.LINK_STATUS ? false : real.call(this, prog, pname); };
-    let refusedId;
-    try { refusedId = await ed.exec('couleur.importer-lut', { name: 'refusee.cube', text: cube(5, (r, g, b) => [g, b, r]) }); } finally { WebGL2RenderingContext.prototype.getProgramParameter = real; }
-    const msg = [...document.querySelectorAll('.ve-toast--error')].map((t) => t.textContent).join(' ');
-    const after = await px('red');
-    ok('repli si le shader ne compile pas (message, rien d’appliqué)', refusedId === null && !clipA().effects.length && /processeur graphique/.test(msg) && near(after, orig.red, 3), msg);
+    ok('LUT de l’ancien format (8 bits + polynôme) rendue par sa table', ed.registry.effects.has('couleur.lutancienne') && fxOf(clipA(), 'lutancienne') && near(old, [55, 195, 195], 2), fmt(old));
+    const mig = ed.registry.schemas.get('couleur').migrate({ v: 1, luts: { a: v1 } }, 1).luts.a;
+    const { unpackF16 } = await import(`${ED}modules/couleur/lut.js`);
+    const back = unpackF16(mig.f16), orig8 = table(9, (r, g, b) => [1 - r, 1 - g, 1 - b]);
+    ok('migration v1 → v2 : table en demi-flottants, coefficients retirés', mig.size === 9 && !mig.data && !mig.coef && back.every((v, i) => Math.abs(v - orig8[i]) <= 0.5 / 255 + 1e-3), Object.keys(mig).join(', '));
     let bad = '';
     try { await ed.exec('couleur.importer-lut', { name: 'x.cube', text: 'LUT_3D_SIZE 4\n0 0 0' }); } catch (e) { bad = e.message; }
     ok('LUT invalide refusée avec un message', /LUT/.test(bad), bad);
@@ -335,6 +377,10 @@ export async function beforeReload() {
   await ed.exec('couleur.importer-lut', { name: 'inverse.cube', text: cube(9, (r, g, b) => [1 - r, 1 - g, 1 - b]) });
   ensure('primaire'); setParams('primaire', { gainR: 0.3, temp: 0.2 });
   ensure('secondaire'); setParams('secondaire', { shape: 'circle', qOn: false, cLum: 0.2, wx: 0.625, wy: 0.17, ww: 0.05, wh: 0.08 });
+  // Projet au format v1 du module (table 8 bits) : migré au rechargement, même rendu.
+  const v1 = { name: 'ancienne', size: 9, data: pack8(table(9, (r, g, b) => [b, g, r])), coef: [0], sqrt: false, err: 0.4 };
+  ed.mutate('test : projet v1', (p) => { p.ext.couleur.v = 1; p.ext.couleur.luts.lutv1 = v1; });
+  ed.exec('couleur.appliquer-lut', { id: 'lutv1' });
   const expect = { red: await px('red'), blue: await px('blue'), types: clipA().effects.map((f) => f.type) };
   localStorage.setItem('couleur-test', JSON.stringify(expect));
   await ed.save();
@@ -349,8 +395,10 @@ export async function phase2() {
     const types = clipA()?.effects.map((f) => f.type) || [];
     ok('effets d’étalonnage conservés', JSON.stringify(types) === JSON.stringify(expect.types), types.join(', '));
     ok('LUT réenregistrée à la réouverture', types.some((t) => t.includes('.lut')) && types.every((t) => ed.registry.effects.has(t)) && Object.keys(ed.project.ext.couleur?.luts || {}).length >= 1, types.join(', '));
+    const luts = Object.values(ed.project.ext.couleur?.luts || {});
+    ok('projet v1 migré à l’ouverture (demi-flottants, sans polynôme)', ed.project.ext.couleur.v === 2 && luts.length >= 2 && luts.every((l) => l.f16 && !l.data && !l.coef), luts.map((l) => `${l.name} ${l.size}³`).join(', '));
     const red = await px('red'), blue = await px('blue');
-    ok('rendu identique après rechargement', near(red, expect.red, 2) && near(blue, expect.blue, 2), `${fmt(red)} / ${fmt(expect.red)} · ${fmt(blue)} / ${fmt(expect.blue)}`);
+    ok('rendu identique après rechargement', near(red, expect.red, 1) && near(blue, expect.blue, 1), `${fmt(red)} / ${fmt(expect.red)} · ${fmt(blue)} / ${fmt(expect.blue)}`);
     localStorage.removeItem('couleur-test');
   } catch (err) {
     ok('exception', false, err.stack || err.message || err);
