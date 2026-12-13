@@ -29,11 +29,14 @@ export class Editor extends Emitter {
     this.player = new Player(this);
     this.compositor = null;       // aperçu (fourni par le panneau Aperçu)
     this.previewScale = 1;
-    this.view = { pps: 60, tool: 'select', snap: true, ripple: false }; // état d'affichage de la timeline (hors projet)
+    this.view = { pps: 60, tool: 'select', snap: true, ripple: false, compare: null }; // affichage (hors projet) ; compare : { position }
     this.ui = { toast: (m) => console.info(m), confirm: async () => true }; // remplacés par l'interface
     this.saveState = 'saved';
     this.autosave = debounce(() => this.save(), 600);
     measureScreenHz().then((hz) => { this.screenHz = hz; });
+    // Déclaration tardive d'un module (LUT importée…) : panneaux et inspecteur se mettent à jour.
+    this.onRegistry = (kind, id) => this.emit('registry', { kind, id });
+    registry.listeners?.add(this.onRegistry);
     this.models = { ensure: (id, opts) => import('./models.js').then((m) => m.ensureModel(this, id, opts)) };
   }
 
@@ -137,7 +140,7 @@ export class Editor extends Emitter {
   /** Rendu de l'aperçu (appelé par le lecteur). */
   async renderPreview(t) {
     if (!this.compositor) return;
-    await this.compositor.render(this.project, t, this.previewScale);
+    await this.compositor.render(this.project, t, this.previewScale, { compare: this.view.compare });
     this.emit('rendered', t);
   }
 
@@ -279,6 +282,7 @@ export class Editor extends Emitter {
   }
 
   destroy() {
+    this.registry.listeners?.delete(this.onRegistry);
     this.autosave.flush();
     this.player.stop(false);
     this.audio.close();

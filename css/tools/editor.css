@@ -118,7 +118,10 @@
 
 /* ---------- Aperçu ---------- */
 .ve-preview { display: flex; flex-direction: column; background: #121110; color: #f3f0ee; }
-.ve-preview__stage { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+.ve-preview__stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+/* Calques des modules (poignées) : transparents aux clics sauf leurs propres éléments (pointer-events: auto). */
+.ve-preview__overlay { position: absolute; pointer-events: none; }
+.ve-tl__overlay { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .ve-preview__canvas { display: block; background: #000; box-shadow: 0 0 0 1px #2e2b29; }
 .ve-preview__bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-1) var(--space-2); background: #1d1b1a; flex-wrap: wrap; }
 .ve-preview__time { font-variant-numeric: tabular-nums; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; color: #f3f0ee; }
@@ -149,6 +152,11 @@
 .ve-kf[aria-pressed="true"] { background: var(--ve-accent); border-color: var(--ve-accent); color: var(--color-text-on-primary); }
 .ve-fx { border: 1px solid var(--ve-line); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); background: var(--ve-alt); }
 .ve-fx__head { display: flex; align-items: center; gap: var(--space-1); }
+/* Paramètres groupés (group) et masques d'un effet : blocs repliables. */
+.ve-insp__group { border-top: 1px solid var(--ve-line); padding-top: var(--space-1); display: flex; flex-direction: column; gap: var(--space-2); }
+.ve-insp__group > summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; color: var(--ve-muted); font-size: 0.85rem; }
+.ve-insp__group > summary:focus-visible { outline: 2px solid var(--ve-accent, currentColor); outline-offset: 2px; }
+.ve-mask { background: transparent; }
 .ve-fx__head strong { flex: 1; font-weight: var(--font-weight-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ve-lib { padding: var(--space-2); }
 .ve-lib__bar input { width: 100%; }

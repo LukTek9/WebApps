@@ -21,7 +21,7 @@ export function mountEffects(el, ed) {
   const render = () => {
     const q = search.value.trim().toLowerCase();
     body.replaceChildren(...groups.filter(([, , map]) => map.size).map(([kind, title, map, hint]) => {
-      const items = [...map.values()].filter((d) => !q || d.name.toLowerCase().includes(q) || (d.category || '').toLowerCase().includes(q));
+      const items = [...map.values()].filter((d) => !d.hidden).filter((d) => !q || d.name.toLowerCase().includes(q) || (d.category || '').toLowerCase().includes(q));
       if (!items.length) return null;
       return h('section', { class: 've-lib__group' }, h('h3', {}, title), h('ul', {}, ...items.map((d) => {
         const b = h('button', { type: 'button', class: 've-lib__item', draggable: 'true', title: hint }, icon(kind === 'generator' ? 'type' : kind === 'audioEffect' ? 'audio-lines' : 'sparkles'), h('span', {}, d.name));
@@ -34,5 +34,8 @@ export function mountEffects(el, ed) {
     refreshIcons(body);
   };
   search.addEventListener('input', render);
+  // Effets déclarés après le montage (LUT importée…) : la bibliothèque se met à jour.
+  const off = ed.on('registry', render);
   render();
+  return off;
 }

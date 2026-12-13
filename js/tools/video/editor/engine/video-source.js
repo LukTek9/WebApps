@@ -34,6 +34,7 @@ export class VideoSource {
     this.byPts = [...track.samples].sort((a, b) => a.pts - b.pts);   // ordre de présentation
     this.config = decoderConfig(track);
     this.buffer = [];
+    this.maxBuffer = MAX_BUFFER;                                    // relevé par le compositeur (images voisines)
     this.decoder = null;
     this.cursor = 0;
     this.needKey = true;
@@ -84,7 +85,7 @@ export class VideoSource {
     this.lastOut = Math.max(this.lastOut, f.timestamp);
     this.buffer.push(f);
     this.buffer.sort((a, b) => a.timestamp - b.timestamp);
-    while (this.buffer.length > MAX_BUFFER) {
+    while (this.buffer.length > this.maxBuffer) {
       // Écarte l'image la plus éloignée de la cible courante.
       const target = this.target ?? f.timestamp;
       let worst = 0;
