@@ -9,4 +9,5 @@ export default [
 'couleur',
 'effets-video',
 'transitions-titres',
+'audio',
 ];
