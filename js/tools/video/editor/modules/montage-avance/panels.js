@@ -15,6 +15,8 @@ const btn = (label, onClick, attrs = {}) => { const b = h('button', { type: 'but
 const sec = (title, ...kids) => h('section', { class: 'ma-sec' }, h('h3', { class: 'ma-sec__t' }, title), ...kids);
 const row = (...kids) => h('div', { class: 'ma-row' }, ...kids);
 const field = (label, input) => h('label', { class: 'ma-field' }, h('span', {}, label), input);
+// Couleur venue du projet (fichier importé possible) : seulement #rrggbb dans l'attribut style.
+const col = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : 'transparent');
 const live = (ed, render) => [ed.on('change', (e) => { if (e?.reason !== 'live') render(); }), ed.on('selection', render), ed.on('media', render)];
 
 /* ---------- Montage ---------- */
@@ -87,7 +89,7 @@ export function mountMarkers(el, ed) {
     const ms = ed.project.markers.filter((m) => !filter.value || m.color === filter.value);
     list.replaceChildren(...ms.map((m) => {
       const edit = (k) => (e) => ed.exec(X('marker-edit'), { id: m.id, [k]: k === 'duration' ? Math.max(0, Number(e.target.value) || 0) : e.target.value });
-      const color = h('select', { 'aria-label': `Couleur de ${m.name}`, class: 'ma-color', style: { '--mk': m.color } }, ...MARKER_COLORS.map((c) => h('option', { value: c, selected: c === m.color }, MARKER_COLOR_NAMES[c])));
+      const color = h('select', { 'aria-label': `Couleur de ${m.name}`, class: 'ma-color', style: `--mk: ${col(m.color)}` }, ...MARKER_COLORS.map((c) => h('option', { value: c, selected: c === m.color }, MARKER_COLOR_NAMES[c])));
       color.addEventListener('change', edit('color'));
       const name = h('input', { type: 'text', value: m.name, 'aria-label': 'Nom du marqueur', class: 'ma-name' });
       name.addEventListener('change', edit('name'));
@@ -95,7 +97,7 @@ export function mountMarkers(el, ed) {
       dur.addEventListener('change', edit('duration'));
       const note = h('textarea', { rows: '1', 'aria-label': 'Note', placeholder: 'Note', class: 'ma-note' }, m.note || '');
       note.addEventListener('change', edit('note'));
-      return h('li', { class: 'ma-item ma-item--wrap', style: { '--mk': m.color } },
+      return h('li', { class: 'ma-item ma-item--wrap', style: `--mk: ${col(m.color)}` },
         h('span', { class: 'ma-dot', 'aria-hidden': 'true' }), btn(timecode(m.time, fps), () => ed.seek(m.time), { 'aria-label': `Aller à ${m.name}` }),
         name, color, field('Durée', dur), note, btn('Suppr.', () => ed.exec(X('marker-remove'), { id: m.id }), { 'aria-label': `Supprimer ${m.name}` }));
     }));
@@ -162,12 +164,12 @@ export function mountBins(el, ed) {
       const mm = meta(m);
       const pick = h('input', { type: 'checkbox', checked: state.mediaSel.has(m.id), 'aria-label': `Cocher ${m.name}` });
       pick.addEventListener('change', () => { pick.checked ? state.mediaSel.add(m.id) : state.mediaSel.delete(m.id); });
-      const label = h('select', { 'aria-label': `Étiquette de ${m.name}`, class: 'ma-color', style: { '--mk': mm.label || 'transparent' } }, ...LABELS.map(([v, l]) => h('option', { value: v, selected: v === (mm.label || '') }, l)));
+      const label = h('select', { 'aria-label': `Étiquette de ${m.name}`, class: 'ma-color', style: `--mk: ${col(mm.label)}` }, ...LABELS.map(([v, l]) => h('option', { value: v, selected: v === (mm.label || '') }, l)));
       label.addEventListener('change', () => ed.exec(X('media-meta'), { mediaId: m.id, label: label.value }));
       const binSel = h('select', { 'aria-label': `Chutier de ${m.name}` }, h('option', { value: '' }, '—'), ...d.bins.map((b) => h('option', { value: b, selected: b === mm.bin }, b)));
       binSel.addEventListener('change', () => ed.exec(X('media-meta'), { mediaId: m.id, bin: binSel.value }));
       const name = btn(`${m.name}${proxyActive(ed, m.id) ? ' · proxy' : ''}`, () => { state.media = m.id; render(); }, { 'aria-pressed': String(state.media === m.id), class: 'btn btn-secondary ma-btn ma-grow', title: `${m.type || ''} · ${shortTime(m.duration)}` });
-      return h('li', { class: 'ma-item', style: { '--mk': mm.label || 'transparent' } }, pick, name, label, binSel);
+      return h('li', { class: 'ma-item', style: `--mk: ${col(mm.label)}` }, pick, mm.label ? h('span', { class: 'ma-dot', 'aria-hidden': 'true' }) : null, name, label, binSel);
     }));
     const m = p.media.find((x) => x.id === state.media);
     curName.textContent = m ? `${m.name} · ${shortTime(m.duration)}` : 'Choisissez un média.';

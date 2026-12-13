@@ -22,12 +22,12 @@
 .ma-name { flex: 1 1 6em; min-width: 5em; }
 .ma-note { flex: 1 1 100%; resize: vertical; }
 .ma-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.ma-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 8px; border: 1px solid var(--ve-line); border-left: 4px solid var(--mk, var(--ve-line)); border-radius: var(--radius-sm, 4px); background: var(--ve-alt); }
+.ma-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 8px; border: 1px solid var(--ve-line); border-radius: var(--radius-sm, 4px); background: color-mix(in srgb, var(--mk, transparent) 14%, var(--ve-alt)); }
 .ma-item--wrap, .ma-bins .ma-item { flex-wrap: wrap; }
-.ma-bins .ma-item .ma-grow { flex: 1 1 calc(100% - 40px); }
+.ma-bins .ma-item .ma-grow { flex: 1 1 calc(100% - 60px); }
 .ma-bins .ma-item select { flex: 1 1 40%; min-width: 0; }
 .ma-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mk); flex: none; }
-.ma-color { border-left: 6px solid var(--mk, var(--ve-line)) !important; }
+.vedit .ma-panel .ma-color { background: color-mix(in srgb, var(--mk, transparent) 18%, var(--ve-panel)); }
 .ma-hist .is-redo .ma-btn { opacity: 0.6; font-style: italic; }
 .vedit .ma-hist .ma-btn:not(.btn-primary) { width: 100%; text-align: left; justify-content: flex-start; }
 .vedit .ma-hist .ma-btn[aria-current="step"]:not(.btn-primary) { border-color: var(--ve-accent); font-weight: 600; }
