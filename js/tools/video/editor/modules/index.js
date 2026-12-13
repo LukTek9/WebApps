@@ -7,4 +7,5 @@ export default [
 'base-adjust',
 'simple-title',
 'couleur',
+'effets-video',
 ];
