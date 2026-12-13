@@ -4,9 +4,6 @@ import * as D from './dsp.js';
 const R = (key, label, min, max, step, def) => ({ key, label, type: 'range', min, max, step, default: def });
 
 export const EFFECTS = [
-  { id: 'strip', name: 'Voie de mixage', create: D.stripFx, params: [
-    R('gain', 'Fader (dB)', -60, 12, 0.1, 0), R('pan', 'Panoramique', -1, 1, 0.01, 0), R('bus', 'Sous-groupe (dB)', -60, 12, 0.1, 0), R('master', 'Master (dB)', -60, 12, 0.1, 0),
-    { key: 'silent', label: 'Silence (mute / solo)', type: 'checkbox', default: false }] },
   { id: 'gain', name: 'Gain et phase', create: D.gainFx, params: [R('gain', 'Gain (dB)', -48, 24, 0.1, 0), { key: 'invert', label: 'Inverser la phase', type: 'checkbox', default: false }] },
   { id: 'eq', name: 'Égaliseur paramétrique', create: D.eqFx, params: [
     R('hp', 'Passe-haut (Hz, 20 = off)', 20, 1000, 1, 20), R('lp', 'Passe-bas (Hz, 20000 = off)', 1000, 20000, 10, 20000),
