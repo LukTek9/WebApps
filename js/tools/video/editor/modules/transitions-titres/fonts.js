@@ -7,6 +7,7 @@ import { FONT_OPTIONS } from './text.js';
 
 const DB = 'webapps-ve-fonts';
 const loaded = new Set();
+export const isLoaded = (name) => loaded.has(name);
 
 function db() {
   return new Promise((ok, ko) => {
@@ -49,14 +50,14 @@ export async function importFont(file) {
   return name;
 }
 
-/** Recharge les polices d'un projet depuis IndexedDB ; renvoie les noms introuvables. */
+/** Recharge les polices d'un projet depuis IndexedDB ; renvoie le nombre de polices nouvellement installées. */
 export async function restoreFonts(names = []) {
-  const missing = [];
+  let added = 0;
   for (const name of names) {
     if (loaded.has(name)) continue;
     const rec = await tx('readonly', (s) => s.get(name)).catch(() => null);
-    if (!rec) { missing.push(name); continue; }
-    await install(name, rec.data).catch(() => missing.push(name));
+    if (!rec) continue;
+    if (await install(name, rec.data).then(() => true, () => false)) added++;
   }
-  return missing;
+  return added;
 }

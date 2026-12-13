@@ -10,7 +10,7 @@ import { registerTransitions } from './transitions.js';
 import { registerTitles, TITLE_PRESETS } from './titles.js';
 import { registerGenerators } from './generators.js';
 import { registerSubtitles, parseSubs, toSrt, toVtt, SUB_TYPE } from './subtitles.js';
-import { importFont, restoreFonts } from './fonts.js';
+import { importFont, restoreFonts, isLoaded } from './fonts.js';
 import { registerPanels } from './panels.js';
 import { mountHandles } from './handles.js';
 
@@ -180,7 +180,12 @@ export default {
     api.onMount((ed) => {
       const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./style.css', import.meta.url) });
       document.head.append(link);
-      const loadFonts = () => restoreFonts(ed.project.ext[MOD]?.fonts || []).then(() => ed.player.requestRender()).catch(() => {});
+      // Ne relance un rendu que si une police vient d'arriver : un rendu en plus à chaque annulation
+      // écraserait l'image que l'appelant vient de demander (course avec renderPreview).
+      const loadFonts = () => {
+        const names = (ed.project.ext[MOD]?.fonts || []).filter((n) => !isLoaded(n));
+        if (names.length) restoreFonts(names).then((added) => { if (added) ed.player.requestRender(); }).catch(() => {});
+      };
       loadFonts();
       const off = ed.on('change', (e) => { if (e.reason === 'open' || e.reason === 'history') loadFonts(); });
       const offHandles = mountHandles(ed);
