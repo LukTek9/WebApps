@@ -23,7 +23,7 @@ async function encoderConfig(w, h, fps) {
 
 /** Encode N images (render(i) → RGBA w×h) en MP4 : File. */
 export async function encodeFrames({ w, h, fps, count, name, task, render }) {
-  const mux = new Mp4Muxer({ video: { width: w, height: h } });
+  const mux = new Mp4Muxer({ video: { width: w, height: h, start: 0 } });
   let fail = null;
   const enc = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: (e) => { fail = e; } });
   enc.configure(await encoderConfig(w, h, fps));

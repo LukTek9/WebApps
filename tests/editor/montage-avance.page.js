@@ -17,7 +17,9 @@ const close = (a, b, e = 1e-3) => Math.abs(a - b) <= e;
 async function makeMp4(name, dur, color, bursts) {
   const { Mp4Muxer } = await import(`${ED}export/mux-mp4.js`);
   const W = 320, H = 240, FPS = 30, SR = 48000;
-  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: SR, channels: 2 } });
+  // Firefox n'encode pas l'AAC : Opus dans le MP4.
+  const aac = (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: 2, bitrate: 128000 })).supported;
+  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: SR, channels: 2, codec: aac ? 'aac' : 'opus' } });
   const cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
   let fail = null;
   const venc = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: (e) => { fail = e; } });
@@ -35,7 +37,7 @@ async function makeMp4(name, dur, color, bursts) {
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
   for (const b of bursts) for (let i = Math.round(b * SR); i < Math.min(n, Math.round((b + 0.06) * SR)); i++) data[i] = data[n + i] = rnd() * 1.4;
   const aenc = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: (e) => { fail = e; } });
-  aenc.configure({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: 2, bitrate: 128000 });
+  aenc.configure({ codec: aac ? 'mp4a.40.2' : 'opus', sampleRate: SR, numberOfChannels: 2, bitrate: 128000 });
   for (let i = 0; i < n; i += 4800) {
     const len = Math.min(4800, n - i), buf = new Float32Array(len * 2);
     buf.set(data.subarray(i, i + len), 0); buf.set(data.subarray(n + i, n + i + len), len);
@@ -366,8 +368,8 @@ export async function phase1() {
     await sleep(200);
     const duringExport = !ed.pool.get(A).maOriginal;
     dlg.close();
-    await sleep(400);
-    ok('export : originaux pendant l’export, proxys rétablis ensuite', duringExport && ed.pool.get(A).maOriginal);
+    for (let i = 0; i < 30 && !ed.pool.get(A).maOriginal; i++) await sleep(100); // réouverture du proxy (OPFS + démux), plus lente sous Firefox
+    ok('export : originaux pendant l’export, proxys rétablis ensuite', duringExport && ed.pool.get(A).maOriginal, `pendant : ${duringExport ? 'originaux' : 'proxy'}, après : ${ed.pool.get(A).maOriginal ? 'proxy' : 'originaux'}`);
     ed.exec(X('quality'), { value: 0.5 });
     ok('qualité de lecture 1/2', close(ed.previewScale, 0.5) && undoRedo(() => close(editor().previewScale, 0.5)));
 

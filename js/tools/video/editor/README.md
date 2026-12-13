@@ -5,6 +5,10 @@ WebCodecs, rendu WebGL2, audio WebAudio, muxers MP4/WebM, GIF et ZIP écrits à 
 l'export MP3 charge lamejs 1.2.1 depuis un CDN au premier usage (aucun navigateur n'encode le MP3), et les vidéos
 H.265 que le navigateur ne décode pas chargent un décodeur WASM (voir « Vidéos H.265 »).
 
+Firefox : son encodeur H.264 produit des images B en Main/High (`Mp4Muxer` écrit alors `ctts` et une liste
+d'éditions) et n'encode pas l'AAC : le son d'un export MP4 y est en Opus (avertissement affiché), l'export AAC (M4A)
+seul y est grisé. `node tests/editor/run.mjs --firefox` passe la suite principale dans Firefox (WebDriver BiDi).
+
 ## Arborescence
 
 | Dossier | Rôle |
@@ -132,7 +136,7 @@ Si WebCodecs décode le H.265 (Edge/Chrome avec matériel), rien ne change. Sino
    jsDelivr, version figée. Téléchargé après accord (nom + taille), vérifié par SHA-256 (`HEVC_DECODER` dans
    `engine/hevc/index.js`), gardé dans le cache `vedit-models-v1`. Changer de version = nouvelles empreintes.
 2. Conversion dans un Worker (`engine/hevc/worker.js`, sans SharedArrayBuffer) en copie légère : petit côté 720 px
-   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; pas Main/High : images B sous Firefox), mêmes instants d'image. Progression, temps restant, annulation.
+   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; Main/High en dernier : images B sous Firefox), mêmes instants d'image. Progression, temps restant, annulation.
 3. La copie est stockée à côté de l'original (`<id>.proxy`) : la reprise du projet ne reconvertit pas.
 4. L'aperçu, les modules et la timeline utilisent la copie (`pool.get(id).video`) ; `pool.get(id).hevc` garde
    l'original. L'export relit l'original en pleine qualité (`HevcSource`) ; en cas d'échec, il exporte depuis la
