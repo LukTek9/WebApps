@@ -4,11 +4,12 @@
  * copie et réinitialisation. Tout est rendu en direct par des shaders du compositeur.
  *
  * LUT : l'API d'effet n'accepte que des uniformes scalaires (pas de texture). Chaque LUT importée devient donc
- * un effet `couleur.lut<empreinte>` dont la table (7³ au plus, voir lut.js) est écrite dans le shader ; ses données sont
- * gardées dans project.ext.couleur.luts pour réenregistrer l'effet à la réouverture du projet.
+ * un effet `couleur.lut<empreinte>` dont le shader porte un polynôme ajusté sur la table (voir lut.js) ; table et
+ * coefficients sont gardés dans project.ext.couleur.luts pour réenregistrer l'effet à la réouverture du projet.
+ * Avant tout enregistrement, le shader est compilé à part : s'il échoue, message et aucun effet (pas d'erreur de rendu).
  */
 import { PRIMAIRE, COURBES, TEINTE_VS, SECONDAIRE, lutEffect } from './glsl.js';
-import { parseLut, packLut, unpackLut, lutHash } from './lut.js';
+import { parseLut, packLut, unpackLut, lutHash, shrink, fitLut, MONOMIALS } from './lut.js';
 import { copyGrade, pasteGrade, resetGrade, setSplit, splitValue, firstVideoClip, videoClips, newFx } from './grade.js';
 import { mountPrimaires, mountCourbes, mountSecondaire, mountLut, mountScopes } from './panels.js';
 
@@ -20,9 +21,37 @@ export default {
     for (const def of [PRIMAIRE, COURBES, TEINTE_VS, SECONDAIRE]) api.effect(def);
     api.schema({ version: 1, defaults: () => ({ luts: {} }) });
 
-    /** Enregistre (une fois) l'effet d'une LUT du projet. */
+    /** Compile le shader d'un effet dans un contexte à part : faux si ce GPU le refuse (aucune erreur console). */
+    let probe = null;
+    const compiles = (ed, def) => {
+      if (!ed.compositor) return true; // pas d'aperçu : le cœur affichera son propre message WebGL
+      probe ||= new OffscreenCanvas(1, 1).getContext('webgl2');
+      if (!probe) return true;
+      const gl = probe, prog = gl.createProgram(), shaders = [];
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); shaders.push(s); };
+      sh(gl.VERTEX_SHADER, '#version 300 es\nin vec2 a_pos; out vec2 v_uv;\nvoid main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }');
+      sh(gl.FRAGMENT_SHADER, ed.compositor.effectShader(def, 0));
+      gl.bindAttribLocation(prog, 0, 'a_pos');
+      gl.linkProgram(prog);
+      const good = !!gl.getProgramParameter(prog, gl.LINK_STATUS) && !gl.isContextLost();
+      shaders.forEach((s) => gl.deleteShader(s));
+      gl.deleteProgram(prog);
+      return good;
+    };
+    const refused = new Set();
+    /** Enregistre (une fois) l'effet d'une LUT du projet ; faux si le shader ne compile pas ici. */
     const registerLut = (ed, id, l) => {
-      if (!ed.registry.effects.has(`couleur.${id}`)) api.effect(lutEffect(id, l.name, l.size, unpackLut(l.data)));
+      if (ed.registry.effects.has(`couleur.${id}`)) return true;
+      if (refused.has(id)) return false;
+      const fit = l.coef ? l : fitLut({ size: l.size, data: unpackLut(l.data) }); // projets sans coefficients
+      const def = lutEffect(id, l.name, fit, MONOMIALS);
+      if (!compiles(ed, def)) {
+        refused.add(id);
+        ed.ui.toast(`LUT « ${l.name} » : ce processeur graphique ne sait pas l’afficher.`, 'error');
+        return false;
+      }
+      api.effect(def);
+      return true;
     };
     const syncLuts = (ed) => { for (const [id, l] of Object.entries(ed.project.ext.couleur?.luts || {})) registerLut(ed, id, l); };
     const applyLut = (ed, id, label) => {
@@ -45,16 +74,19 @@ export default {
           return;
         }
         const lut = parseLut(args.text, args.name || 'lut.cube');
-        const data = packLut(lut.data);
+        const small = shrink(lut);
+        const data = packLut(small.data);
         const id = `lut${lutHash(data)}`;
-        const entry = { name: lut.name, size: lut.size, data };
-        registerLut(ed, id, entry);
+        const fit = fitLut(lut);
+        const entry = { name: lut.name, size: small.size, data, coef: fit.coef, sqrt: fit.sqrt, err: Math.round(fit.rms * 2550) / 10 };
+        if (!registerLut(ed, id, entry)) return null;
         const ids = new Set(videoClips(ed).map((c) => c.id));
         ed.mutate(`Importer la LUT ${lut.name}`, (p) => {
           (p.ext.couleur ||= { v: 1, luts: {} }).luts[id] = entry;
           for (const c of p.clips) if (ids.has(c.id)) c.effects.push(newFx(ed, `couleur.${id}`));
         });
-        ed.ui.toast(`LUT « ${lut.name} » importée${ids.size ? ' et appliquée' : ''}.`);
+        const approx = fit.max * 255 > 8 ? ` (approchée : écart moyen ${entry.err}/255)` : '';
+        ed.ui.toast(`LUT « ${lut.name} » importée${ids.size ? ' et appliquée' : ''}${approx}.`);
         return id;
       },
     });
@@ -65,8 +97,7 @@ export default {
         const l = ed.project.ext.couleur?.luts?.[id];
         if (!l) return;
         if (!firstVideoClip(ed)) { ed.ui.toast('Sélectionnez un clip vidéo.'); return; }
-        registerLut(ed, id, l);
-        applyLut(ed, id, `Appliquer la LUT ${l.name}`);
+        if (registerLut(ed, id, l)) applyLut(ed, id, `Appliquer la LUT ${l.name}`);
       },
     });
     api.command({ id: 'copier', label: 'Copier l’étalonnage', run: (ed) => copyGrade(ed) });
