@@ -4,7 +4,7 @@
  */
 import { h, icon, refreshIcons } from '../../core/util.js';
 import { paramControl } from '../../ui/panels/inspector.js';
-import { TRANSITION_MIME } from './handles.js';
+import { TRANSITION_MIME, prevNeighbor } from './handles.js';
 import { TITLE_PRESETS } from './titles.js';
 import { GENERATOR_LIST } from './generators.js';
 import { parseSubs } from './subtitles.js';
@@ -64,11 +64,15 @@ function mountTransitions(el, ed) {
     const locate = (p) => p.clips.find((c) => c.id === clip.id)?.transitions?.[s];
     const params = (def?.params || []).map((pd) => paramControl(ed, pd, locate, clip.id));
     controls.push(...params);
+    // Fondu enchaîné du moteur avec le clip collé avant (centré sur la coupe).
+    const cross = s === 'in' && prevNeighbor(ed.project, clip) ? h('input', { type: 'checkbox', id: `tt-cross-${seq}`, checked: !!tr.cross }) : null;
+    cross?.addEventListener('change', () => ed.exec(`${M}.set-transition`, { clipIds: [clip.id], side: s, type: tr.type, duration: tr.duration, cross: cross.checked }));
     return h('div', { class: 've-fx' },
       h('div', { class: 've-fx__head' }, h('strong', {}, label),
         h('button', { type: 'button', class: 've-icon-btn', 'aria-label': `Retirer la transition (${label})`, title: 'Retirer', onclick: () => ed.exec(`${M}.set-transition`, { clipIds: [clip.id], side: s, type: null }) }, icon('x'))),
       h('div', { class: 've-param' }, h('span', {}, 'Type'), type),
       h('div', { class: 've-param' }, h('label', { for: id }, 'Durée (s)'), dur),
+      cross ? h('div', { class: 've-param ve-param--checkbox' }, h('label', { for: cross.id }, 'Fondu avec le clip précédent'), cross) : null,
       ...params);
   }
 
@@ -117,11 +121,23 @@ function mountSubtitles(el, ed, { subtitleClip }) {
   el.classList.add('ve-insp', 'tt-panel');
   const fmt = (s) => String(Math.round(s * 100) / 100);
   const bar = h('div', { class: 'tt-bar' });
+  const ia = h('div', { class: 'tt-ia' });
   const list = h('ol', { class: 'tt-cues' });
-  el.append(bar, list);
+  el.append(bar, ia, list);
+
+  /** Pistes produites par le module IA (project.ext.ia.subtitleTracks, temps de timeline). */
+  function renderIa() {
+    const tracks = ed.project.ext.ia?.subtitleTracks || [];
+    ia.replaceChildren(...(tracks.length ? [sec('Sous-titres de l’IA', h('ul', { class: 'tt-ia__list' }, ...tracks.map((t) => {
+      const shown = ed.project.clips.some((c) => c.id === t.genClipId && c.generator?.type === `${M}.subtitles`);
+      return h('li', {}, h('span', {}, `${t.name} · ${t.cues?.length || 0} réplique(s)`),
+        btn(shown ? 'Mettre à jour' : 'Incruster', () => { const id = ed.exec(`${M}.subtitles-from-ia`, { trackId: t.id }); if (id) ed.select([id]); }, shown ? 'refresh-cw' : 'captions'));
+    })))] : []));
+  }
   const set = (clip, cues, label) => ed.exec(`${M}.subtitles-set`, { clipId: clip.id, cues, label });
 
   function render() {
+    renderIa();
     const clip = subtitleClip(ed);
     bar.replaceChildren(
       btn('Nouvelle piste', () => ed.exec(`${M}.subtitles-add`), 'plus'),
@@ -137,7 +153,7 @@ function mountSubtitles(el, ed, { subtitleClip }) {
         set(clip, [...cues, { start: t, end: t + 2, text: 'Nouvelle réplique' }], 'Ajouter une réplique');
       }, 'message-square-plus') : null,
     );
-    if (!clip) { list.replaceChildren(h('li', { class: 've-empty' }, 'Aucune piste de sous-titres.')); refreshIcons(bar); return; }
+    if (!clip) { list.replaceChildren(h('li', { class: 've-empty' }, 'Aucune piste de sous-titres.')); refreshIcons(el); return; }
     const cues = parseSubs(clip.generator.params.cues);
     list.replaceChildren(...cues.map((c, i) => {
       const upd = (patch, label) => set(clip, cues.map((x, j) => (j === i ? { ...x, ...patch } : x)), label);

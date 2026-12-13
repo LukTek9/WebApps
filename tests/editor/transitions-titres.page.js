@@ -100,16 +100,20 @@ async function transitions(ed) {
   ed.exec('core.redo');
   ok('rétablir la retire à nouveau', clipOf(red).transitions.out === null);
 
-  // Poignée sur la timeline : présence, largeur ∝ durée, clavier.
+  // Poignée sur la timeline (calque du cœur) : présence, place, largeur ∝ durée, clavier.
   await sleep(100);
-  const handle = document.querySelector(`.ve-tl .ve-clip[data-clip="${red}"] .tt-handle--in`);
-  ok('poignée de transition affichée sur le clip', !!handle && Math.abs(handle.getBoundingClientRect().width - ed.view.pps) < 3, handle && handle.style.width);
+  const hsel = (id, side) => document.querySelector(`.ve-tl .tt-handle[data-key="${id}:${side}"]`);
+  const handle = hsel(red, 'in');
+  const node0 = document.querySelector(`.ve-tl .ve-clip[data-clip="${red}"]`);
+  ok('poignée de transition affichée sur le clip (calque de timeline)', !!handle && !!handle.closest('.ve-tl__overlay') && 'veHandle' in handle.dataset
+    && Math.abs(handle.getBoundingClientRect().width - ed.view.pps) < 3 && Math.abs(handle.getBoundingClientRect().left - node0.getBoundingClientRect().left) < 3, handle && handle.style.width);
   if (handle) {
     handle.focus();
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
     ok('poignée au clavier : + 10 images', Math.abs(clipOf(red).transitions.in.duration - (1 + 10 / 30)) < 1e-3, clipOf(red).transitions.in.duration);
+    ok('poignée au clavier : le focus reste sur la poignée', document.activeElement?.dataset?.key === `${red}:in`, document.activeElement?.className);
     await sleep(80);
-    const h2 = document.querySelector(`.ve-tl .ve-clip[data-clip="${red}"] .tt-handle--in`);
+    const h2 = hsel(red, 'in');
     const r = h2.getBoundingClientRect();
     h2.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.right, clientY: r.top + 5, bubbles: true }));
     window.dispatchEvent(new PointerEvent('pointermove', { clientX: r.right + ed.view.pps, clientY: r.top + 5 }));
@@ -130,7 +134,7 @@ async function transitions(ed) {
   const blue2 = ed.exec(`${M}.add`, { type: 'solid', t: 5 });
   ed.mutate('même piste', (p) => { p.clips.find((c) => c.id === blue2).trackId = clipOf(red).trackId; });
   ed.exec(`${M}.junction`, { leftId: red, rightId: blue2, type: 'dip-black', duration: 2 });
-  ok('transition sur la jonction (sortie + entrée)', clipOf(red).transitions.out?.type === `${M}.dip-black` && clipOf(blue2).transitions.in?.type === `${M}.dip-black`);
+  ok('jonction de clips collés → fondu enchaîné du moteur (entrée cross, sortie retirée)', clipOf(red).transitions.out === null && clipOf(blue2).transitions.in?.type === `${M}.dip-black` && clipOf(blue2).transitions.in.cross === true);
 
   // Panneau Transitions : clic sur une tuile avec le côté « Entrée ».
   document.querySelector('[data-tab="transitions-titres.transitions"]')?.click();
@@ -138,13 +142,117 @@ async function transitions(ed) {
   ed.select([blue2]);
   const panel = document.getElementById('vd-panel-transitions-titres-transitions');
   [...panel.querySelectorAll('.tt-tile')].find((b) => b.dataset.type === `${M}.clock`)?.click();
-  ok('panneau Transitions : appliquer depuis la bibliothèque', clipOf(blue2).transitions.in?.type === `${M}.clock`);
+  ok('panneau Transitions : appliquer depuis la bibliothèque (fondu enchaîné gardé)', clipOf(blue2).transitions.in?.type === `${M}.clock` && clipOf(blue2).transitions.in.cross === true);
+  const crossBox = panel.querySelector('.tt-current input[type="checkbox"][id^="tt-cross-"]');
+  ok('panneau Transitions : case « Fondu avec le clip précédent »', crossBox?.checked === true);
   const durInput = panel.querySelector('.tt-current input[type="number"]');
   durInput.value = '0.5'; durInput.dispatchEvent(new Event('change'));
   ok('panneau Transitions : durée modifiée', clipOf(blue2).transitions.in.duration === 0.5);
   const dirSel = [...panel.querySelectorAll('.tt-current select')].find((s) => [...s.options].some((o) => o.value === 'ccw'));
   dirSel.value = 'ccw'; dirSel.dispatchEvent(new Event('change'));
   ok('panneau Transitions : direction modifiée', clipOf(blue2).transitions.in.params.way === 'ccw');
+}
+
+/** Fondu enchaîné du moteur entre deux clips collés (valeurs au milieu de la coupe) et sa poignée centrée. */
+async function crossFade(ed) {
+  clear();
+  const a = ed.exec(`${M}.add`, { type: 'solid', t: 0 });
+  const b = ed.exec(`${M}.add`, { type: 'solid', t: 5 });
+  ed.mutate('voisins', (p) => {
+    const A = p.clips.find((c) => c.id === a), B = p.clips.find((c) => c.id === b);
+    B.trackId = A.trackId;
+    A.generator.params.color = '#ff0000';
+    B.generator.params.color = '#00ff00';
+  });
+  ed.exec(`${M}.junction`, { leftId: a, rightId: b, type: 'fade', duration: 2 });
+  const GREEN = [0, 255, 0];
+  const f39 = await frame(3.9), f45 = await frame(4.5), f5 = await frame(5), f55 = await frame(5.5), f61 = await frame(6.1);
+  const px = (f) => f.at(0.5, 0.5);
+  ok('fondu enchaîné : avant la transition, A seul', near(px(f39), RED, 6), px(f39));
+  ok('fondu enchaîné : au milieu de la coupe, moitié A moitié B (sans le fond)', near(px(f5), [128, 128, 0], 8), px(f5));
+  ok('fondu enchaîné : à ¼ et ¾, mélange proportionnel', near(px(f45), [191, 64, 0], 8) && near(px(f55), [64, 191, 0], 8), `${px(f45)} / ${px(f55)}`);
+  ok('fondu enchaîné : après la transition, B seul', near(px(f61), GREEN, 6), px(f61));
+  // Toute transition du module sert de fondu enchaîné (under = A, over = B).
+  ed.exec(`${M}.set-transition`, { clipIds: [b], side: 'in', type: 'dissolve-linear', duration: 2 });
+  const lin = px(await frame(5));
+  ok('fondu enchaîné : les transitions du module s’appliquent (lumière linéaire ≠ fondu)', clipOf(b).transitions.in.cross === true && !near(lin, [128, 128, 0], 8) && lin[0] > 150 && lin[1] > 150, lin);
+  ed.exec(`${M}.set-transition`, { clipIds: [b], side: 'in', type: 'fade', duration: 2 });
+
+  await sleep(60);
+  const h = document.querySelector(`.ve-tl .tt-handle--cross[data-key="${b}:in"]`);
+  const nb = document.querySelector(`.ve-tl .ve-clip[data-clip="${b}"]`).getBoundingClientRect();
+  const hr = h?.getBoundingClientRect();
+  ok('poignée du fondu enchaîné centrée sur la coupe', !!h && Math.abs(hr.left - (nb.left - ed.view.pps)) < 3 && Math.abs(hr.width - 2 * ed.view.pps) < 3, hr && `${hr.left.toFixed(0)}/${nb.left.toFixed(0)}`);
+  if (h) {
+    h.dispatchEvent(new PointerEvent('pointerdown', { clientX: hr.right, clientY: hr.top + 5, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: hr.right + ed.view.pps / 2, clientY: hr.top + 5 }));
+    window.dispatchEvent(new PointerEvent('pointerup', {}));
+    ok('poignée du fondu enchaîné à la souris : bord tiré de ½ s → durée + 1 s', Math.abs(clipOf(b).transitions.in.duration - 3) < 0.02, clipOf(b).transitions.in.duration);
+  }
+  const outA = () => document.querySelector(`.ve-tl .tt-handle[data-key="${a}:out"]`);
+  ed.mutate('sortie A', (p) => { p.clips.find((c) => c.id === a).transitions.out = { type: `${M}.fade`, duration: 1, params: {} }; });
+  ok('sortie de A masquée sous un fondu enchaîné (ignorée par le moteur)', !outA());
+}
+
+/** Poignées de l'aperçu : position des titres, taille des formes (souris et clavier). */
+async function previewHandles(ed) {
+  clear();
+  const id = ed.exec(`${M}.add-title`, { text: 'POIGNÉE', t: 0 });
+  await frame(2);
+  ed.select([id]);
+  await sleep(50);
+  const layer = document.querySelector('.ve-preview__overlay');
+  const pos = layer?.querySelector('.tt-pos--move');
+  const lr = layer.getBoundingClientRect();
+  let r = pos?.getBoundingClientRect();
+  ok('poignée de position du titre sur l’aperçu', !!pos && !pos.hidden && Math.abs(r.left + r.width / 2 - (lr.left + lr.width / 2)) < 3 && Math.abs(r.top + r.height / 2 - (lr.top + lr.height / 2)) < 3, r && `${r.left},${r.top} / ${lr.left},${lr.top}`);
+  ok('poignée de taille masquée pour un titre', layer.querySelector('.tt-pos--size').hidden);
+  pos.dispatchEvent(new PointerEvent('pointerdown', { clientX: lr.left + lr.width / 2, clientY: lr.top + lr.height / 2, bubbles: true, pointerId: 1 }));
+  pos.dispatchEvent(new PointerEvent('pointermove', { clientX: lr.left + lr.width * 0.25, clientY: lr.top + lr.height * 0.75, bubbles: true, pointerId: 1 }));
+  pos.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+  const g = () => clipOf(id).generator.params;
+  ok('glisser la poignée : position du titre (25 %, 75 %)', Math.abs(g().x - 25) <= 0.5 && Math.abs(g().y - 75) <= 0.5, `${g().x}, ${g().y}`);
+  const f = await frame(2);
+  const w = find(f, WHITE, 30);
+  ok('rendu : le titre a suivi la poignée', w.n > 200 && w.cx < 0.4 && w.cy > 0.6, `${w.cx.toFixed(2)}, ${w.cy.toFixed(2)}`);
+  pos.focus();
+  pos.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+  ok('poignée de position au clavier (Maj+→ : + 10 %)', Math.abs(g().x - 35) <= 0.5, g().x);
+  // Clip transformé : la poignée suit la géométrie du moteur (échelle et position du clip).
+  ed.mutate('transformation', (p) => Object.assign(p.clips.find((c) => c.id === id).transform.params, { scale: 0.5, x: 200 }));
+  await frame(2);
+  r = pos.getBoundingClientRect();
+  const k = lr.width / ed.project.settings.width, W = ed.project.settings.width, H = ed.project.settings.height;
+  const ex = lr.left + (W / 2 + 200 + (0.35 - 0.5) * W * 0.5) * k, ey = lr.top + (H / 2 + (0.75 - 0.5) * H * 0.5) * k;
+  ok('poignée de position : transformation du clip comprise', Math.abs(r.left + r.width / 2 - ex) < 3 && Math.abs(r.top + r.height / 2 - ey) < 3, `${(r.left + r.width / 2).toFixed(1)}/${ex.toFixed(1)}`);
+
+  clear();
+  const sh = ed.exec(`${M}.add`, { type: 'shape', t: 0 });
+  await frame(1);
+  ed.select([sh]);
+  await sleep(50);
+  const size = layer.querySelector('.tt-pos--size');
+  const sr = size.getBoundingClientRect();
+  ok('poignée de taille au coin de la forme', !size.hidden && Math.abs(sr.left + sr.width / 2 - (lr.left + (W / 2 + 300) * k)) < 3 && Math.abs(sr.top + sr.height / 2 - (lr.top + (H / 2 + 200) * k)) < 3);
+  size.dispatchEvent(new PointerEvent('pointerdown', { clientX: sr.left, clientY: sr.top, bubbles: true, pointerId: 2 }));
+  size.dispatchEvent(new PointerEvent('pointermove', { clientX: lr.left + (W / 2 + 500) * k, clientY: lr.top + (H / 2 + 100) * k, bubbles: true, pointerId: 2 }));
+  size.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2 }));
+  const sp = clipOf(sh).generator.params;
+  ok('glisser la poignée de taille : largeur et hauteur', Math.abs(sp.w - 1000) <= 4 && Math.abs(sp.h - 200) <= 4, `${sp.w} × ${sp.h}`);
+  ed.select([]);
+  await sleep(30);
+  ok('poignées masquées sans sélection', layer.querySelector('.tt-pos--move').hidden && layer.querySelector('.tt-pos--size').hidden);
+
+  // Inspecteur épuré : groupes repliables et réglages masqués selon les valeurs.
+  const def = ed.registry.generators.get(`${M}.title`);
+  const P = (k2) => def.params.find((q) => q.key === k2);
+  ok('paramètres groupés (Contour, Ombre, Fond, Animation) et masqués selon les valeurs',
+    ['strokeW', 'shadow', 'bg', 'animIn'].every((k2) => P(k2).group) && P('bgColor').hidden({ bg: false }) === true && P('bgColor').hidden({ bg: true }) === false && P('strokeColor').hidden({ strokeW: 0 }) === true);
+  const tid = ed.exec(`${M}.add-title`, { text: 'Groupes', t: 0 });
+  ed.select([tid]);
+  await sleep(50);
+  const sums = [...document.querySelectorAll('.ve-insp__group summary')].map((s) => s.textContent);
+  ok('inspecteur : blocs repliables du titre', ['Contour', 'Ombre', 'Fond', 'Animation'].every((n) => sums.includes(n)), sums.join(', '));
 }
 
 async function titles(ed) {
@@ -273,6 +381,7 @@ async function subtitles(ed) {
   ok('style des sous-titres', find(await frame(1.5), [255, 255, 0], 30).n > 100);
   ed.exec(`${M}.subtitles-import`, { text: VTT });
   ok('import VTT dans la piste', parseSubs(clipOf(id).generator.params.cues)[0].text === 'Bonjour');
+
   ed.exec('core.undo');
   ok('annuler l’import', parseSubs(clipOf(id).generator.params.cues)[0].text === 'Bonjour tout le monde');
   const vtt = ed.exec(`${M}.subtitles-export`, { format: 'vtt', download: false });
@@ -292,6 +401,30 @@ async function subtitles(ed) {
   ok('édition en liste : ajouter à la tête de lecture', parseSubs(clipOf(id).generator.params.cues).some((c) => Math.abs(c.start - 3.5) < 0.01));
   panel.querySelector('.tt-cue [aria-label^="Supprimer"]').click();
   ok('édition en liste : supprimer', parseSubs(clipOf(id).generator.params.cues).length === 2);
+  // Sous-titres produits par le module IA (project.ext.ia.subtitleTracks, temps de timeline).
+  const iaCues = [{ id: 'cue_1', start: 6, end: 7.5, text: 'Transcription IA' }, { id: 'cue_2', start: 8, end: 9, text: 'Fin' }];
+  ed.mutate('piste IA', (p) => { p.ext.ia ||= { v: 1 }; p.ext.ia.subtitleTracks = [{ id: 'sub_test', name: 'Sous-titres — test', lang: 'fr', clipId: null, mediaId: null, cues: iaCues }]; });
+  document.querySelector('[data-tab="transitions-titres.subtitles"]')?.click();
+  await sleep(50);
+  const pnl = () => document.getElementById('vd-panel-transitions-titres-subtitles');
+  const iaBtn = () => [...pnl().querySelectorAll('.tt-ia button')][0];
+  ok('panneau Sous-titres : pistes de l’IA listées', pnl().querySelector('.tt-ia')?.textContent.includes('Sous-titres — test') && iaBtn()?.textContent.includes('Incruster'));
+  const n0 = ed.project.clips.length;
+  iaBtn().click();
+  const gid = ed.project.ext.ia.subtitleTracks[0].genClipId;
+  const gc = clipOf(gid);
+  ok('sous-titres de l’IA incrustés (clip lié, répliques recopiées)', gc?.generator.type === `${M}.subtitles` && ed.project.clips.length === n0 + 1
+    && JSON.stringify(parseSubs(gc.generator.params.cues).map((c) => [c.start, c.end, c.text])) === JSON.stringify(iaCues.map((c) => [c.start, c.end, c.text])));
+  const on2 = find(await frame(6.5), WHITE, 30), off2 = find(await frame(7.8), WHITE, 30);
+  ok('sous-titres de l’IA : rendu à l’instant de la réplique', on2.n > 100 && off2.n < 5, `${on2.n}/${off2.n}`);
+  ed.mutate('nouvelle transcription', (p) => { p.ext.ia.subtitleTracks[0].cues[1].text = 'Fin corrigée'; });
+  await sleep(30);
+  ok('panneau : « Mettre à jour » quand la piste est déjà incrustée', iaBtn()?.textContent.includes('Mettre à jour'));
+  iaBtn().click();
+  ok('mise à jour : même clip, texte modifié', ed.project.clips.length === n0 + 1 && parseSubs(clipOf(gid).generator.params.cues)[1].text === 'Fin corrigée');
+  ed.exec('core.undo');
+  ok('mise à jour annulable', parseSubs(clipOf(gid).generator.params.cues)[1].text === 'Fin');
+  ed.mutate('retrait IA', (p) => { p.clips = p.clips.filter((c) => c.id !== gid); p.ext.ia.subtitleTracks = []; });
   return id;
 }
 
@@ -305,6 +438,8 @@ export async function phase1(fontB64) {
     ed.previewScale = 0.25;
     ed.view.pps = 60;
     await transitions(ed);
+    await crossFade(ed);
+    await previewHandles(ed);
     await titles(ed);
     await generators(ed);
     const subId = await subtitles(ed);
@@ -372,6 +507,16 @@ export async function shot(kind) {
     document.querySelector('[data-tab="transitions-titres.transitions"]')?.click();
     ed.select([top]);
     ed.seek(1);
+  } else if (kind === 'cross') {
+    clear();
+    const a = ed.exec(`${M}.add`, { type: 'testchart', t: 0 });
+    const b = ed.exec(`${M}.add`, { type: 'animated', t: 5 });
+    ed.mutate('voisins', (p) => { p.clips.find((c) => c.id === b).trackId = p.clips.find((c) => c.id === a).trackId; });
+    ed.exec(`${M}.junction`, { leftId: a, rightId: b, type: 'wipe', duration: 2 });
+    const t = ed.exec(`${M}.add-title`, { preset: 'bandeau', text: 'Fondu enchaîné', t: 0 });
+    ed.mutate('durée', (p) => { p.clips.find((c) => c.id === t).out = 10; });
+    ed.select([t]);
+    ed.seek(5);
   } else {
     ed.exec(`${M}.subtitles-add`, { text: SRT });
     document.querySelector('[data-tab="transitions-titres.subtitles"]')?.click();
