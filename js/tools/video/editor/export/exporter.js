@@ -1,5 +1,5 @@
 /**
- * exporter.js — Export de la timeline : MP4 (H.264 + AAC), WebM (VP9 + Opus), audio seul (WAV, AAC/M4A,
+ * exporter.js — Export de la timeline : MP4 (H.264 + AAC, ou Opus si le navigateur n'encode pas l'AAC : Firefox), WebM (VP9 + Opus), audio seul (WAV, AAC/M4A,
  * MP3 si le navigateur sait l'encoder), GIF animé, séquence d'images PNG/JPG (archive ZIP).
  * Rendu image par image hors temps réel avec le même compositeur que l'aperçu.
  */
@@ -48,6 +48,7 @@ async function pickVideo(format, width, height, fps, bitrate) {
 }
 
 const AUDIO_CODECS = { mp4: 'mp4a.40.2', m4a: 'mp4a.40.2', webm: 'opus', mp3: 'mp3' };
+const audioSupported = (codec) => typeof AudioEncoder !== 'undefined' && supported({ codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }, AudioEncoder);
 
 /** Formats réellement disponibles dans ce navigateur (pour griser les options). */
 export async function capabilities() {
@@ -181,12 +182,16 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
     const bitrate = Math.round(W * H * fps * (QUALITY[opts.quality] || QUALITY.medium));
     const vcfg = await pickVideo(opts.format, W, H, fps, bitrate);
     if (!vcfg) throw new Error(`Encodage ${fmt.label} en ${W}×${H} à ${fps} i/s non pris en charge par ce navigateur.`);
-    const acodec = AUDIO_CODECS[opts.format];
+    let acodec = AUDIO_CODECS[opts.format];
     const hasAudio = project.clips.some((c) => env.pool.get(c.mediaId)?.audio && project.tracks.find((t) => t.id === c.trackId)?.kind === 'audio');
-    const audioOk = hasAudio && typeof AudioEncoder !== 'undefined' && await supported({ codec: acodec, sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }, AudioEncoder);
+    let audioOk = hasAudio && await audioSupported(acodec);
+    if (hasAudio && !audioOk && opts.format === 'mp4' && await audioSupported('opus')) {
+      acodec = 'opus'; audioOk = true;
+      warnings.push('Son encodé en Opus (ce navigateur n’encode pas l’AAC) : lu par les navigateurs et VLC, pas par certains lecteurs anciens.');
+    }
     if (hasAudio && !audioOk) warnings.push('Audio non exporté : encodeur audio indisponible dans ce navigateur.');
     const mux = opts.format === 'mp4'
-      ? new Mp4Muxer({ video: { width: W, height: H }, audio: audioOk ? { sampleRate: 48000, channels: 2 } : null })
+      ? new Mp4Muxer({ video: { width: W, height: H, start: 0 }, audio: audioOk ? { sampleRate: 48000, channels: 2, codec: acodec === 'opus' ? 'opus' : 'aac' } : null })
       : new WebmMuxer({ video: { width: W, height: H, codec: vcfg.codec === 'vp8' ? 'V_VP8' : 'V_VP9' }, audio: audioOk ? { sampleRate: 48000, channels: 2 } : null });
     if (audioOk) {
       onProgress(0, 'Mixage audio…');

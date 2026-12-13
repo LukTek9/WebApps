@@ -14,7 +14,9 @@ const STUB = 'https://stub.invalid/';
 async function makeVideo() {
   const { Mp4Muxer } = await import(`${ED}export/mux-mp4.js`);
   const W = 320, H = 240, FPS = 30;
-  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: 48000, channels: 2 } });
+  // Firefox n'encode pas l'AAC : Opus dans le MP4.
+  const aac = (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })).supported;
+  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: 48000, channels: 2, codec: aac ? 'aac' : 'opus' } });
   const cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
   let fail = null;
   const venc = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: (e) => { fail = e; } });
@@ -32,7 +34,7 @@ async function makeVideo() {
   const n = 48000 * 3, data = new Float32Array(n * 2);
   for (let i = 0; i < n; i++) data[i] = data[n + i] = 0.4 * Math.sin((2 * Math.PI * 440 * i) / 48000);
   const aenc = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: (e) => { fail = e; } });
-  aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+  aenc.configure({ codec: aac ? 'mp4a.40.2' : 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
   for (let i = 0; i < n; i += 4800) {
     const len = Math.min(4800, n - i), buf = new Float32Array(len * 2);
     buf.set(data.subarray(i, i + len), 0); buf.set(data.subarray(n + i, n + i + len), len);

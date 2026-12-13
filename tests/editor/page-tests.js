@@ -8,11 +8,12 @@ const ok = (name, cond, info = '') => { results.push({ name, ok: !!cond, info: S
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const editor = () => document.querySelector('.vedit').editor;
 
-/** Vidéo MP4 de 2 s, 320×240, 30 i/s : rouge pendant 1 s puis bleu ; son 440 Hz. */
+/** Vidéo MP4 de 2 s, 320×240, 30 i/s : rouge pendant 1 s puis bleu ; son 440 Hz (AAC, ou Opus sous Firefox qui n'encode pas l'AAC). */
 async function makeMp4() {
   const { Mp4Muxer } = await import(`${ED}export/mux-mp4.js`);
   const W = 320, H = 240, FPS = 30;
-  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: 48000, channels: 2 } });
+  const aac = (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })).supported;
+  const mux = new Mp4Muxer({ video: { width: W, height: H }, audio: { sampleRate: 48000, channels: 2, codec: aac ? 'aac' : 'opus' } });
   const cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
   let fail = null;
   const venc = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: (e) => { fail = e; } });
@@ -29,7 +30,7 @@ async function makeMp4() {
   const n = 48000 * 2, data = new Float32Array(n * 2);
   for (let i = 0; i < n; i++) data[i] = data[n + i] = 0.3 * Math.sin((2 * Math.PI * 440 * i) / 48000);
   const aenc = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: (e) => { fail = e; } });
-  aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+  aenc.configure({ codec: aac ? 'mp4a.40.2' : 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
   for (let i = 0; i < n; i += 4800) {
     const len = Math.min(4800, n - i), buf = new Float32Array(len * 2);
     buf.set(data.subarray(i, i + len), 0); buf.set(data.subarray(n + i, n + i + len), len);
@@ -43,6 +44,12 @@ async function makeMp4() {
 
 /** WebM de MediaRecorder (tailles inconnues, sans index) : vert, ~1,5 s, avec son. */
 async function makeWebm(mimeType = 'video/webm;codecs=vp8,opus', name = 'test-vert.webm') {
+  // Edge headless : le premier MediaRecorder d'une page rend parfois 0 octet ; les suivants enregistrent.
+  for (let i = 0; i < 3; i++) { const f = await recordWebm(mimeType, name); if (f.size) return f; }
+  throw new Error('MediaRecorder : enregistrement vide.');
+}
+
+async function recordWebm(mimeType, name) {
   const cv = document.createElement('canvas'); cv.width = 320; cv.height = 240;
   const g = cv.getContext('2d');
   const ac = new AudioContext();
@@ -70,6 +77,24 @@ const sample = async (t, x = 0.75, y = 0.75) => {
 };
 const near = (px, rgb, tol = 45) => rgb.every((v, i) => Math.abs(px[i] - v) <= tol);
 
+/**
+ * Mp4Muxer avec images B (ordre de décodage I0 P3 B1 B2 P6 B4 B5) et pts décalés d'une image, comme l'encodeur H.264
+ * de Firefox en Main/High :
+ * le démux maison doit retrouver les pts d'origine (première image à 0), dts strictement croissants, durée exacte.
+ */
+async function muxerReorderCheck() {
+  const { Mp4Muxer } = await import(`${ED}export/mux-mp4.js`);
+  const { demuxMp4 } = await import(`${ED}engine/demux-mp4.js`);
+  const mux = new Mp4Muxer({ video: { width: 64, height: 48, start: 0 } });
+  const order = [0, 3, 1, 2, 6, 4, 5, 8, 7], d = 33333;
+  const chunk = (n) => ({ byteLength: 4, copyTo: (u) => u.set([0, 0, 0, n]), timestamp: (n + 1) * d, duration: d, type: n === 0 ? 'key' : 'delta' });
+  const avcC = new Uint8Array([1, 0x64, 0, 0x1f, 0xff, 0xe0, 0]);
+  order.forEach((n, i) => mux.addVideoChunk(chunk(n), i ? undefined : { decoderConfig: { description: avcC } }));
+  const { video, duration } = await demuxMp4(mux.finalize());
+  const s = video.samples, pts = s.map((x) => Math.round(x.pts / d));
+  return { ok: pts.join() === order.join() && s.every((x, i) => !i || x.dts > s[i - 1].dts) && Math.abs(duration - 9 * d / 1e6) < 0.002, info: `pts ${pts.join(',')}, durée ${duration.toFixed(3)} s` };
+}
+
 /** Relit un fichier avec le lecteur natif du navigateur : durée + couleur à t. */
 async function nativeCheck(blob, t) {
   const v = document.createElement('video');
@@ -82,7 +107,7 @@ async function nativeCheck(blob, t) {
   const g = c.getContext('2d', { willReadFrequently: true });
   let px = [0, 0, 0, 0];
   for (let i = 0; i < 40 && px[3] === 0; i++) { g.drawImage(v, 0, 0, 16, 16); px = [...g.getImageData(12, 12, 1, 1).data]; if (!px[3]) await sleep(50); }
-  const out = { duration: v.duration, px };
+  const out = { duration: v.duration, px, width: v.videoWidth, height: v.videoHeight };
   URL.revokeObjectURL(v.src);
   return out;
 }
@@ -173,10 +198,21 @@ export async function phase1() {
     const mp4Out = await exportTimeline(env, { format: 'mp4', scale: 0.5, fps: 30, quality: 'low' });
     ok('export MP4 non vide', mp4Out.blob.size > 5000, `${mp4Out.blob.size} octets ${mp4Out.warnings.join(' ')}`);
     const nat = await nativeCheck(mp4Out.blob, 1.5);
-    ok('MP4 relisible par le lecteur natif (durée, image)', Math.abs(nat.duration - ed.duration) < 0.15 && near(nat.px, [40, 40, 220], 60), `${nat.duration.toFixed(2)} s, px ${nat.px}`);
+    ok('MP4 relisible par le lecteur natif (durée, taille, image)', Math.abs(nat.duration - ed.duration) < 0.15 && nat.width === 960 && nat.height === 540 && near(nat.px, [40, 40, 220], 60), `${nat.duration.toFixed(2)} s, ${nat.width}×${nat.height}, px ${nat.px}`);
+    const nat2 = await nativeCheck(mp4Out.blob, 0.5);
+    ok('MP4 : images dans le bon ordre (rouge éclairci à 0,5 s)', near(nat2.px, [255, 161, 142], 60), `px ${nat2.px}`);
+    const { demuxMp4 } = await import(`${ED}engine/demux-mp4.js`);
+    const vs = (await demuxMp4(mp4Out.blob)).video.samples;
+    const vEnd = Math.max(...vs.map((x) => x.pts + x.dur)) / 1e6, vMin = Math.min(...vs.map((x) => x.pts));
+    ok('MP4 : première image à 0, fin de la vidéo à ± ½ image', vMin === 0 && Math.abs(vEnd - ed.duration) < 0.5 / 30, `${vs.length} images, ${vMin} µs → ${vEnd.toFixed(3)} s (timeline ${ed.duration.toFixed(3)} s)`);
+    const mr = await muxerReorderCheck();
+    ok('MP4 avec images B (ordre de décodage) : pts, dts et durée exacts', mr.ok, mr.info);
     const { openMedia } = await import(`${ED}engine/media.js`);
     const re = await openMedia(new File([mp4Out.blob], 'export.mp4'));
-    ok('MP4 réimportable (démux maison + audio)', re.info.hasVideo && re.info.hasAudio && Math.abs(re.info.duration - ed.duration) < 0.15, `${re.info.duration.toFixed(2)} s, ${re.info.codec}`);
+    const reFrame = await re.video?.getFrame(1.5);
+    let rePx = [];
+    if (reFrame) { const c = new OffscreenCanvas(16, 16).getContext('2d'); c.drawImage(reFrame, 0, 0, 16, 16); rePx = [...c.getImageData(12, 12, 1, 1).data]; reFrame.close(); }
+    ok('MP4 réimportable (démux maison + audio + image décodée)', re.info.hasVideo && re.info.hasAudio && Math.abs(re.info.duration - ed.duration) < 0.15 && near(rePx, [40, 40, 220], 60), `${re.info.duration.toFixed(2)} s, ${re.info.codec}, px ${rePx}`);
     re.video?.close();
 
     if (caps.webm) {

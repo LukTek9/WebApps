@@ -169,7 +169,7 @@ function i420(f, timestamp, duration) {
 
 /**
  * Premier encodeur disponible : H.264 Baseline (MP4), sinon VP9 ou VP8 (WebM), Main/High en dernier.
- * Pas Main/High d'abord : Firefox y produit des images B, que Mp4Muxer (pts = dts) ne sait pas écrire.
+ * Baseline d'abord : copie sans images B (Firefox en produit en Main/High), plus légère à décoder et à parcourir.
  */
 async function pickEncoder(width, height) {
   const bitrate = Math.round(width * height * Math.min(fps, 60) * 0.12);

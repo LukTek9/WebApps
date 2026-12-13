@@ -219,6 +219,8 @@ export function mountCurves(el, ed) {
 
   let drag = null;
   const pos = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H]; };
+  // Firefox refuse la capture d'un pointeur déjà relâché ou synthétique : l'exception couperait le redessin.
+  const capture = (e) => { try { cv.setPointerCapture(e.pointerId); } catch { /* glisser sans capture */ } };
   cv.addEventListener('pointerdown', (e) => {
     const x = cur(); if (!x?.par) return;
     const G = geom(x), [px, py] = pos(e), ks = keys(x);
@@ -227,12 +229,12 @@ export function mountCurves(el, ed) {
       const c = handles(sk);
       for (const n of [0, 1]) {
         const hx = G.gx(sk.t + c[n * 2] * (nx.t - sk.t)), hy = G.gy(sk.v + c[n * 2 + 1] * (nx.v - sk.v));
-        if (Math.hypot(hx - px, hy - py) < 9) { drag = { kind: 'handle', n, key: sk.t }; ed.begin(); cv.setPointerCapture(e.pointerId); return; }
+        if (Math.hypot(hx - px, hy - py) < 9) { drag = { kind: 'handle', n, key: sk.t }; ed.begin(); capture(e); return; }
       }
     }
     const hit = ks.findIndex((k) => typeof k.v === 'number' && Math.hypot(G.gx(k.t) - px, G.gy(k.v) - py) < 10);
     st.sel = hit;
-    if (hit >= 0) { drag = { kind: 'key', t0: ks[hit].t }; ed.begin(); cv.setPointerCapture(e.pointerId); }
+    if (hit >= 0) { drag = { kind: 'key', t0: ks[hit].t }; ed.begin(); capture(e); }
     draw();
   });
   cv.addEventListener('pointermove', (e) => {
