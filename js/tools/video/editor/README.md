@@ -1,0 +1,129 @@
+# Montage vidéo — socle et contrat des modules
+
+Outil `video-editor` (catégorie Vidéo). 100 % client, sans dépendance : démultiplexeurs MP4/WebM, décodage
+WebCodecs, rendu WebGL2, audio WebAudio, muxers MP4/WebM, GIF et ZIP écrits à la main. Seule exception :
+l'export MP3 charge lamejs 1.2.1 depuis un CDN au premier usage (aucun navigateur n'encode le MP3).
+
+## Arborescence
+
+| Dossier | Rôle |
+| --- | --- |
+| `core/` | modèle de projet (`project.js`), historique, registre, `Editor`, commandes du cœur, modèles IA |
+| `engine/` | démux MP4/WebM, `VideoSource` (WebCodecs), compositeur WebGL2, mixage audio, lecteur |
+| `export/` | export MP4/WebM/audio/GIF/images, muxers |
+| `storage/` | sauvegarde auto (IndexedDB + OPFS), fichier projet |
+| `ui/` | panneaux ancrables, menus, raccourcis, dialogues, panneaux du cœur |
+| `modules/` | **les modules** (un dossier chacun) + `index.js` (la liste) |
+
+## Ajouter un module (sans conflit de fusion)
+
+1. Créer `modules/<nom>/index.js` (nom = id du module, en minuscules et tirets).
+2. Ajouter **une ligne** `'<nom>',` dans `modules/index.js`.
+
+`modules/index.js` est fusionné par git en mode `union` (voir `.gitattributes` à la racine) : deux branches
+qui ajoutent chacune leur ligne fusionnent sans conflit. Ne touchez à rien d'autre dans ce fichier.
+
+Ne modifiez pas les fichiers du cœur, `css/theme.css` ni `sw.js` (la `VERSION` du service worker est
+incrémentée par l'intégrateur à la publication). Styles d'un module : dans son dossier, chargés par lui
+(voir plus bas).
+
+## Forme d'un module
+
+```js
+export default {
+  id: 'mon-module',          // = nom du dossier
+  name: 'Mon module',
+  version: 1,
+  setup(api) {               // appelé une fois au chargement ; tout passe par api
+    api.effect({ ... });
+  },
+};
+```
+
+Les ids déclarés sont préfixés automatiquement : `api.effect({ id: 'flou' })` → `mon-module.flou`.
+Pour viser un id d'un autre module ou du cœur, écrire l'id complet (`'core.split'`).
+
+## API (`api.*`)
+
+| Méthode | Déclaration |
+| --- | --- |
+| `effect(def)` | effet vidéo GLSL : `{ id, name, category?, params, shader }` |
+| `audioEffect(def)` | effet audio : `{ id, name, params, create(audioCtx, values) → { input, output } }` |
+| `generator(def)` | clip généré (titre, mire…) : `{ id, name, duration?, params, draw(ctx2d, { params, time, duration, width, height }) }` |
+| `transition(def)` | transition d'entrée/sortie : `{ id, name, duration?, params?, glsl }` |
+| `blend(def)` | mode de fusion : `{ id, name, glsl }` |
+| `panel(def)` | panneau : `{ id, title, icon?, zone, order?, mount(el, editor) → nettoyage? }` ; zone : left, center, right ou bottom |
+| `command(def)` | `{ id, label, run(editor, args), enabled?(editor) }` |
+| `shortcut(def)` | `{ keys, command }` ; keys : `Ctrl+Shift+K`, `K`, `Alt+ArrowLeft`… |
+| `menu(def)` | `{ menu, label, command, order? }` ; menu : Fichier, Édition, Lecture, Timeline, Effets, Affichage ou nouveau |
+| `schema(def)` | données projet : `{ version, defaults(), migrate?(data, depuisVersion) }` → `project.ext['<module>']` |
+| `model(def)` | modèle IA à télécharger : `{ id, name, url, size }` |
+| `onMount(fn)` | code lancé au montage : `fn(editor) → nettoyage?` |
+
+### Paramètres
+
+`{ key, label, type, default, ... }` avec `type` : `range` (`min`, `max`, `step`), `checkbox`, `color` (`#rrggbb`),
+`select` (`options: [{ value, label }]`), `text` (`multiline?`). `range` et `color` sont animables (images clés).
+
+### Shaders
+
+Le cœur déclare l'en-tête ; le module écrit `main()` :
+
+```glsl
+// fournis : in vec2 v_uv; out vec4 outColor; uniform sampler2D u_src, u_orig;
+// uniform vec2 u_res; uniform float u_time; uniform int u_pass; + uniform u_<clé> par paramètre
+// (float pour range/checkbox/select, vec3 pour color)
+void main() { vec4 c = texture(u_src, v_uv); outColor = vec4(1.0 - c.rgb, c.a); }
+```
+
+Plusieurs passes : `shader: [passe0, passe1]` (`u_src` = sortie précédente, `u_orig` = entrée de l'effet).
+Couleurs non prémultipliées, repère GL (origine en bas à gauche).
+
+Transition : `glsl` définit `vec4 transition(vec4 under, vec4 over, float p, vec2 uv)` (p : 0 → 1 à l'entrée,
+1 → 0 à la sortie). Fusion : `glsl` définit `vec3 blend(vec3 src, vec3 dst)`.
+
+## L'objet `editor`
+
+- `editor.project` : le projet (lecture). **Toute modification** passe par
+  `editor.mutate('Libellé', (p) => { ... })` → annulable, sauvegardée, aperçu rafraîchi.
+  Gestes continus : `editor.begin()`, modifications + `editor.touch()`, puis `editor.commit('Libellé')`.
+- `editor.exec(id, args)`, `editor.select(ids)`, `editor.selectedClips()`, `editor.seek(t)`, `editor.time`.
+- `editor.on('change' | 'selection' | 'time' | 'media' | 'play' | 'layout', fn)` → renvoie le désabonnement.
+- `editor.pool.get(mediaId)` → `{ file, info, video, image, audio }` ; `editor.addMediaToTimeline(id, t)`,
+  `editor.addGenerator(type, t)`, `editor.importFiles(files)`.
+- `editor.ui.toast(msg, 'error'?)`, `await editor.ui.confirm({ title, body, ok })`.
+- `await editor.models.ensure('<module>.<modèle>')` → `ArrayBuffer` : demande l'accord (nom + taille),
+  télécharge une seule fois, garde en cache ; rejette `AbortError` si refus.
+- Données libres par clip : `clip.ext['<module>']`.
+
+## Modèle de projet (v1)
+
+`{ schema, version, id, name, settings: { width, height, fps, sampleRate, background }, media[], tracks[],
+clips[], markers[], ext{} }`. Clip : `{ id, trackId, mediaId | generator, start, in, out, speed, enabled, link,
+transform, audio, effects[], audioEffects[], blend, transitions: { in, out }, ext }`. Durée = `(out - in) / speed`.
+Enregistrement animable : `{ params: {}, keyframes: { clé: [{ t, v }] } }` (t local au clip).
+Changement de format : incrémenter `VERSION` dans `core/project.js` et ajouter la migration.
+
+## Styles d'un module
+
+Classes préfixées par l'id du module. Feuille propre chargée dans `onMount` :
+
+```js
+api.onMount(() => {
+  const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./style.css', import.meta.url) });
+  document.head.append(link);
+  return () => link.remove();
+});
+```
+
+Accessibilité attendue : focus visible, cibles 44 px au tactile, contraste AA, libellés en français.
+
+## Exemples
+
+`modules/base-adjust` (effet + commande + raccourci + menu) et `modules/simple-title` (générateur + panneau
++ schéma de données + commande).
+
+## Tests
+
+`node tests/editor/run.mjs` (Edge ou Chrome headless, aucun paquet à installer). Options : `--port`,
+`--browser <chemin>`, `--shots <dossier>`, `--headed`.
