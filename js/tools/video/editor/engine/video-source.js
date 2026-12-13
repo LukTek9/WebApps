@@ -11,6 +11,20 @@ import { BlobReader } from './reader.js';
 const MAX_BUFFER = 6;   // images décodées gardées
 const LOOKAHEAD = 3;    // échantillons envoyés en avance (réordonnancement H.264, lecture fluide)
 
+const decoderConfig = (track) => ({
+  codec: track.codec,
+  codedWidth: track.width,
+  codedHeight: track.height,
+  optimizeForLatency: true,
+  ...(track.description ? { description: track.description } : {}),
+});
+
+/** Le navigateur sait-il décoder cette piste avec WebCodecs ? */
+export async function canDecode(track) {
+  if (typeof VideoDecoder === 'undefined') return false;
+  return !!(await VideoDecoder.isConfigSupported(decoderConfig(track)).catch(() => null))?.supported;
+}
+
 export class VideoSource {
   constructor(blob, track) {
     this.reader = new BlobReader(blob);
@@ -18,13 +32,7 @@ export class VideoSource {
     this.decodeOrder = track.samples;                               // ordre du fichier = ordre de décodage
     this.decodeOrder.forEach((s, i) => { s.di = i; });
     this.byPts = [...track.samples].sort((a, b) => a.pts - b.pts);   // ordre de présentation
-    this.config = {
-      codec: track.codec,
-      codedWidth: track.width,
-      codedHeight: track.height,
-      optimizeForLatency: true,
-      ...(track.description ? { description: track.description } : {}),
-    };
+    this.config = decoderConfig(track);
     this.buffer = [];
     this.decoder = null;
     this.cursor = 0;
@@ -38,8 +46,7 @@ export class VideoSource {
   async init() {
     if (typeof VideoDecoder === 'undefined') throw new Error('WebCodecs indisponible dans ce navigateur.');
     if (!this.byPts.length) throw new Error('Aucune image vidéo dans ce fichier.');
-    const sup = await VideoDecoder.isConfigSupported(this.config).catch(() => ({ supported: false }));
-    if (!sup.supported) throw new Error(`Codec vidéo non pris en charge par ce navigateur (${this.track.codec}).`);
+    if (!(await canDecode(this.track))) throw new Error(`Codec vidéo non pris en charge par ce navigateur (${this.track.codec}).`);
     return this;
   }
 

@@ -78,9 +78,9 @@ export async function deleteMedia(id) {
   await tx('media', 'readwrite', (s) => s.delete(id)).catch(() => {});
 }
 
-/** Supprime les médias stockés qui ne sont plus référencés par le projet. */
+/** Supprime les médias stockés (et leurs copies légères « <id>.proxy ») qui ne sont plus référencés par le projet. */
 export async function pruneMedia(keepIds) {
-  const keep = new Set(keepIds);
+  const keep = new Set(keepIds.flatMap((id) => [id, `${id}.proxy`]));
   try {
     const dir = await mediaDir(false);
     for await (const name of dir.keys()) if (!keep.has(name)) await dir.removeEntry(name).catch(() => {});

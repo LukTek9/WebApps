@@ -2,14 +2,15 @@
 
 Outil `video-editor` (catégorie Vidéo). 100 % client, sans dépendance : démultiplexeurs MP4/WebM, décodage
 WebCodecs, rendu WebGL2, audio WebAudio, muxers MP4/WebM, GIF et ZIP écrits à la main. Seule exception :
-l'export MP3 charge lamejs 1.2.1 depuis un CDN au premier usage (aucun navigateur n'encode le MP3).
+l'export MP3 charge lamejs 1.2.1 depuis un CDN au premier usage (aucun navigateur n'encode le MP3), et les vidéos
+H.265 que le navigateur ne décode pas chargent un décodeur WASM (voir « Vidéos H.265 »).
 
 ## Arborescence
 
 | Dossier | Rôle |
 | --- | --- |
 | `core/` | modèle de projet (`project.js`), historique, registre, `Editor`, commandes du cœur, modèles IA |
-| `engine/` | démux MP4/WebM, `VideoSource` (WebCodecs), compositeur WebGL2, mixage audio, lecteur |
+| `engine/` | démux MP4/WebM, `VideoSource` (WebCodecs), compositeur WebGL2, mixage audio, lecteur ; `engine/hevc/` : H.265 sans décodage natif |
 | `export/` | export MP4/WebM/audio/GIF/images, muxers |
 | `storage/` | sauvegarde auto (IndexedDB + OPFS), fichier projet |
 | `ui/` | panneaux ancrables, menus, raccourcis, dialogues, panneaux du cœur |
@@ -123,7 +124,27 @@ Accessibilité attendue : focus visible, cibles 44 px au tactile, contraste AA, 
 `modules/base-adjust` (effet + commande + raccourci + menu) et `modules/simple-title` (générateur + panneau
 + schéma de données + commande).
 
+## Vidéos H.265 (HEVC)
+
+Si WebCodecs décode le H.265 (Edge/Chrome avec matériel), rien ne change. Sinon (Firefox…), à l'import :
+
+1. Décodeur `@hevcjs/core` 1.9.2 (MIT) : `hevc-decode.js` (48 170 octets) + `hevc-decode.wasm` (344 949 octets) sur
+   jsDelivr, version figée. Téléchargé après accord (nom + taille), vérifié par SHA-256 (`HEVC_DECODER` dans
+   `engine/hevc/index.js`), gardé dans le cache `vedit-models-v1`. Changer de version = nouvelles empreintes.
+2. Conversion dans un Worker (`engine/hevc/worker.js`, sans SharedArrayBuffer) en copie légère : petit côté 720 px
+   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; pas Main/High : images B sous Firefox), mêmes instants d'image. Progression, temps restant, annulation.
+3. La copie est stockée à côté de l'original (`<id>.proxy`) : la reprise du projet ne reconvertit pas.
+4. L'aperçu, les modules et la timeline utilisent la copie (`pool.get(id).video`) ; `pool.get(id).hevc` garde
+   l'original. L'export relit l'original en pleine qualité (`HevcSource`) ; en cas d'échec, il exporte depuis la
+   copie et l'indique dans ses avertissements.
+
+Limites : 4:2:0 seulement, 10 bits ramenés à 8 bits sans conversion HDR (PQ/HLG), rotation des vidéos de téléphone
+ignorée comme pour le H.264, décodage sur un seul cœur. Vitesse mesurée (4 cœurs, sans matériel, Edge 159 et
+Firefox 162) : conversion 720p ≈ 0,9× temps réel, 1080p ≈ 0,5 à 0,6× ; décodage pleine résolution 38–42 i/s en 720p,
+18–23 i/s en 1080p. 4K : environ 4 fois plus lent que le 1080p.
+
 ## Tests
 
-`node tests/editor/run.mjs` (Edge ou Chrome headless, aucun paquet à installer). Options : `--port`,
+`node tests/editor/run.mjs` (Edge ou Chrome headless, aucun paquet à installer). H.265 : `node tests/editor/hevc.mjs`
+(télécharge le vrai décodeur ; vidéo de test `tests/editor/fixtures/hevc-1080p.mp4`, encodée par x265). Options : `--port`,
 `--browser <chemin>`, `--shots <dossier>`, `--headed`.

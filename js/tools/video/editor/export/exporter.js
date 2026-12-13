@@ -158,8 +158,9 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
     return { blob: mux.finalize(), ext: 'm4a', warnings };
   }
 
+  const full = await fullQuality(env, project, warnings);
   const canvas = new OffscreenCanvas(W, H);
-  const comp = new Compositor(canvas, env);
+  const comp = new Compositor(canvas, { ...env, pool: full.pool });
   const total = Math.max(1, Math.round((to - from) * fps));
   const renderScale = W / project.settings.width;
   try {
@@ -217,5 +218,24 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
     return { blob: mux.finalize(), ext: fmt.ext, warnings };
   } finally {
     comp.dispose();
+    full.close();
   }
+}
+
+/** Vidéos H.265 montées sur leur copie légère : l'export relit l'original en pleine qualité (décodeur WASM). */
+async function fullQuality(env, project, warnings) {
+  const pool = new Map(env.pool), opened = [];
+  const used = new Set(project.clips.map((c) => c.mediaId));
+  for (const [id, e] of env.pool) {
+    if (!e.hevc || !used.has(id)) continue;
+    try {
+      const { HevcSource } = await import('../engine/hevc/index.js');
+      const src = await new HevcSource(e.hevc.file, e.hevc.track, env.confirm).init();
+      opened.push(src);
+      pool.set(id, { ...e, video: src });
+    } catch (err) {
+      warnings.push(`${project.media.find((m) => m.id === id)?.name || 'Vidéo H.265'} : exportée depuis la copie légère (${err.message || err}).`);
+    }
+  }
+  return { pool, close: () => opened.forEach((s) => s.close()) };
 }
