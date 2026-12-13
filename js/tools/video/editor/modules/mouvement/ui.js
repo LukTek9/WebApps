@@ -1,6 +1,6 @@
 /**
- * ui.js — Panneau « Mouvement » : point à suivre (clic ou flèches sur l'image), réglages et lancement des analyses,
- * progression et annulation.
+ * ui.js — Panneau « Mouvement » : point à suivre (clic ou flèches sur l'image du panneau, ou poignée glissée sur
+ * l'aperçu), réglages et lancement des analyses, progression et annulation.
  */
 import { h, debounce } from '../../core/util.js';
 import { MOD, currentTask, cancelTask, sourceOf } from './analysis.js';
@@ -8,6 +8,69 @@ import { ASPECTS } from './effects.js';
 
 let seq = 0;
 const opt = (value, label) => h('option', { value }, label);
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+/** Point à suivre partagé entre le panneau et l'aperçu (coordonnées source normalisées, depuis le haut à gauche). */
+const points = new WeakMap();
+const pointOf = (editor) => { if (!points.has(editor)) points.set(editor, { x: 0.5, y: 0.5, size: 0.05, panel: null }); return points.get(editor); };
+function setPoint(editor, x, y) { const st = pointOf(editor); st.x = clamp01(x); st.y = clamp01(y); editor.emit('mouvement-point', st); }
+
+/** Clip vidéo sélectionné (le panneau et la poignée visent le même). */
+function videoClipOf(editor) {
+  const p = editor.project;
+  return editor.selectedClips().find((c) => c.mediaId && editor.pool.get(c.mediaId)?.video && p.tracks.find((t) => t.id === c.trackId)?.kind === 'video') || null;
+}
+
+/**
+ * Poignée sur l'aperçu (api.previewOverlay) : le point et la zone à suivre, glissés à la souris ou déplacés aux flèches,
+ * visibles quand le panneau « Mouvement » est affiché. Source → calque : rectangle de l'image dans le calque (content).
+ */
+export function mountOverlay(layer, ctx) {
+  const ed = ctx.editor, st = pointOf(ed);
+  const zone = h('div', { class: 'mouvement-ov-zone', hidden: true });
+  const dot = h('button', { type: 'button', class: 'mouvement-ov-point', hidden: true, 'aria-label': 'Point à suivre : glissez-le ou utilisez les flèches' });
+  layer.append(zone, dot);
+  const geo = () => {
+    const c = st.panel?.isConnected && st.panel.checkVisibility?.() !== false ? videoClipOf(ed) : null;
+    const b = c && ctx.clipBox(c.id);
+    return b ? { b, k: b.content || [0, 0, 1, 1] } : null;
+  };
+  // Point source (x, y depuis le haut) ↔ calque (u, v depuis le haut) ; content = image dans le calque, uv GL.
+  const toLayer = ([x0, y0, x1, y1], x, y) => ({ u: x0 + x * (x1 - x0), v: 1 - y1 + y * (y1 - y0) });
+  const fromLayer = ([x0, y0, x1, y1], u, v) => ({ x: (u - x0) / (x1 - x0), y: (v - 1 + y1) / (y1 - y0) });
+  const screen = (b, u, v) => { const q = ctx.layerToProject(b, u, v); return ctx.toScreen(q.x, q.y); };
+  const place = () => {
+    const g = geo();
+    zone.hidden = dot.hidden = !g;
+    if (!g) return;
+    const { u, v } = toLayer(g.k, st.x, st.y), p = screen(g.b, u, v);
+    const e = screen(g.b, u + st.size * (g.k[2] - g.k[0]), v), side = 2 * Math.hypot(e.left - p.left, e.top - p.top);
+    dot.style.transform = `translate(${p.left}px, ${p.top}px) translate(-50%, -50%)`;
+    zone.style.width = zone.style.height = `${side}px`;
+    zone.style.transform = `translate(${p.left - side / 2}px, ${p.top - side / 2}px) rotate(${g.b.rotation}deg)`;
+  };
+  let drag = false;
+  const moveTo = (e) => {
+    const g = geo();
+    if (!g) return;
+    const q = ctx.fromScreen(e.clientX, e.clientY), l = ctx.projectToLayer(g.b, q.x, q.y), s = fromLayer(g.k, l.u, l.v);
+    setPoint(ed, s.x, s.y);
+  };
+  dot.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); drag = true; try { dot.setPointerCapture(e.pointerId); } catch { /* pointeur déjà relâché */ } dot.focus(); });
+  dot.addEventListener('pointermove', (e) => { if (drag) moveTo(e); });
+  dot.addEventListener('pointerup', () => { drag = false; });
+  dot.addEventListener('pointercancel', () => { drag = false; });
+  dot.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!d) return;
+    e.preventDefault(); e.stopPropagation(); // les flèches ne déplacent pas la tête de lecture ici
+    const k = e.shiftKey ? 0.05 : 0.01;
+    setPoint(ed, st.x + d[0] * k, st.y + d[1] * k);
+  });
+  const offs = [ctx.onRender(place), ed.on('mouvement-point', place), ed.on('selection', place), ed.on('layout', place)];
+  place();
+  return () => { offs.forEach((f) => f()); zone.remove(); dot.remove(); };
+}
 
 export function mountPanel(el, editor) {
   el.classList.add('ve-insp', 'mouvement');
@@ -24,10 +87,7 @@ export function mountPanel(el, editor) {
     return b;
   };
   const section = (title, ...children) => h('section', { class: 've-insp__sec mouvement-sec' }, h('h3', {}, title), ...children);
-  const clipNow = () => {
-    const p = editor.project;
-    return editor.selectedClips().find((c) => c.mediaId && editor.pool.get(c.mediaId)?.video && p.tracks.find((t) => t.id === c.trackId)?.kind === 'video') || null;
-  };
+  const clipNow = () => videoClipOf(editor);
   const run = (id, args, done) => {
     const clip = clipNow();
     Promise.resolve(editor.exec(`${MOD}.${id}`, { clipId: clip?.id, ...args })).then((r) => done?.(r)).catch(() => {});
@@ -42,7 +102,8 @@ export function mountPanel(el, editor) {
   const clipInfo = h('p', { class: 've-insp__meta' });
 
   /* Suivi */
-  const point = { x: 0.5, y: 0.5 };
+  const point = pointOf(editor);
+  point.panel = el; // la poignée de l'aperçu n'apparaît que panneau affiché
   const snap = h('canvas', { class: 'mouvement-snap', width: '320', height: '180', tabindex: '0', role: 'img', 'aria-label': 'Point à suivre : cliquez sur l’image ou utilisez les flèches' });
   const mode = select([['point', 'Point'], ['zone', 'Zone (échelle, rotation)']]);
   const size = range(0.02, 0.15, 0.005, 0.05);
@@ -79,16 +140,16 @@ export function mountPanel(el, editor) {
     if (f) { frameBmp?.close?.(); frameBmp = await createImageBitmap(f); f.close(); }
     drawSnap();
   }, 150);
-  const setPoint = (x, y) => { point.x = Math.min(1, Math.max(0, x)); point.y = Math.min(1, Math.max(0, y)); drawSnap(); };
-  snap.addEventListener('click', (e) => { const r = snap.getBoundingClientRect(); setPoint((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); });
+  snap.addEventListener('click', (e) => { const r = snap.getBoundingClientRect(); setPoint(editor, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); });
   snap.addEventListener('keydown', (e) => {
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (!d) return;
     e.preventDefault(); e.stopPropagation(); // les flèches ne déplacent pas la tête de lecture ici
     const k = e.shiftKey ? 0.05 : 0.01;
-    setPoint(point.x + d[0] * k, point.y + d[1] * k);
+    setPoint(editor, point.x + d[0] * k, point.y + d[1] * k);
   });
-  size.addEventListener('input', drawSnap);
+  size.value = String(point.size);
+  size.addEventListener('input', () => { point.size = Number(size.value); editor.emit('mouvement-point', point); });
   trackSel.addEventListener('change', drawSnap);
 
   /* Stabilisation */
@@ -104,6 +165,10 @@ export function mountPanel(el, editor) {
   const denoise = range(0.1, 0.95, 0.05, 0.6);
   const upTarget = select([['2x', '×2'], ['1080p', '1080p'], ['1440p', '1440p'], ['4k', '4K']]);
   const kernel = select([['lanczos', 'Lanczos'], ['bicubique', 'Bicubique']]);
+  const precalc = check(false);
+  const sizeField = field('Taille du fichier', upTarget);
+  sizeField.hidden = true; // seulement pour le recalcul en fichier : en direct, l'image prend la taille du projet
+  precalc.addEventListener('change', () => { sizeField.hidden = !precalc.checked; });
   /* Recadrage */
   const aspect = select(ASPECTS.map((a) => [a.value, a.label]));
   const followSel = h('select', {});
@@ -124,11 +189,12 @@ export function mountPanel(el, editor) {
     section('Plans', field('Sensibilité', sens),
       button('Repérer et découper', () => run('plans', { sensitivity: Number(sens.value) }, (t) => t && editor.ui.toast(t.length ? `${t.length + 1} plans repérés.` : 'Aucune coupe trouvée.')))),
     section('Restauration', field('Ralenti', slow),
-      button('Créer le ralenti fluide', () => run('ralenti', { factor: Number(slow.value) })),
+      button('Créer le ralenti fluide', () => run('ralenti', { factor: Number(slow.value), bake: precalc.checked })),
       field('Bruit (temporel)', denoise),
-      button('Réduire le bruit', () => run('debruitage-temporel', { strength: Number(denoise.value) })),
-      field('Taille', upTarget), field('Filtre', kernel),
-      button('Agrandir', () => run('echelle', { target: upTarget.value, kernel: kernel.value })),
+      button('Réduire le bruit', () => run('debruitage-temporel', { strength: Number(denoise.value), bake: precalc.checked })),
+      field('Filtre', kernel), sizeField,
+      button('Agrandir', () => run('echelle', { target: upTarget.value, kernel: kernel.value, bake: precalc.checked })),
+      field('Précalculer en fichier (export lourd)', precalc),
       h('div', { class: 'mouvement-row' },
         button('Objectif', addFx('objectif')), button('Bruit (spatial)', addFx('debruitage')), button('Désentrelacer', addFx('desentrelacement')))),
     section('Recadrage', field('Format', aspect), field('Suivre', followSel), field('Adapter le projet', adapt),
@@ -160,9 +226,10 @@ export function mountPanel(el, editor) {
     editor.on('time', () => refreshSnap()),
     editor.on('media', () => refreshSnap()),
     editor.on('mouvement-task', showTask),
+    editor.on('mouvement-point', drawSnap),
   ];
   sync();
   showTask(currentTask(editor));
   refreshSnap();
-  return () => { offs.forEach((f) => f()); refreshSnap.cancel(); frameBmp?.close?.(); };
+  return () => { offs.forEach((f) => f()); refreshSnap.cancel(); frameBmp?.close?.(); if (point.panel === el) point.panel = null; editor.emit('mouvement-point', point); };
 }

@@ -72,7 +72,7 @@ export async function phase1() {
   const ed = editor();
   const M = await A();
   try {
-    ok('module chargé (effets, panneau, commandes)', ['stabilisation', 'obturateur', 'objectif', 'debruitage', 'desentrelacement', 'recadrage'].every((id) => ed.registry.effects.has(`mouvement.${id}`))
+    ok('module chargé (effets, panneau, commandes, poignée d’aperçu)', ed.registry.previewOverlays.some((o) => o.id === 'mouvement.point') && ['stabilisation', 'obturateur', 'objectif', 'debruitage', 'desentrelacement', 'recadrage', 'ralenti', 'debruitage-temporel', 'echelle'].every((id) => ed.registry.effects.has(`mouvement.${id}`))
       && ed.registry.panels.has('mouvement.panel') && ed.registry.commands.has('mouvement.stabiliser'), ed.registry.modules.map((m) => m.id).join(', '));
     await ed.newProject();
     ed.mutate('test : format', (p) => { Object.assign(p.settings, { width: 320, height: 240, fps: 30 }); });
@@ -90,6 +90,31 @@ export async function phase1() {
     ok('suivi de point : déplacement retrouvé (< 2 px)', trk.samples.length === N && Math.hypot((last[1] - ex) * 320, (last[2] - ey) * 240) < 2,
       `${trk.samples.length} images, fin (${(last[1] * 320).toFixed(1)}, ${(last[2] * 240).toFixed(1)}) attendu (${(ex * 320).toFixed(1)}, ${(ey * 240).toFixed(1)})`);
     ok('suivi enregistré dans le projet', ed.project.ext.mouvement.tracks.some((t) => t.id === trk.id));
+
+    /* ---------- Poignée du point à suivre sur l'aperçu (glisser à la souris, flèches) ---------- */
+    document.querySelector('.vd-tab[data-tab="mouvement.panel"]')?.click();
+    ed.select([tc]);
+    await ed.renderPreview(0.2);
+    ed.emit('layout');
+    await new Promise((r) => requestAnimationFrame(r));
+    const dot = document.querySelector('.mouvement-ov-point'), lay = dot?.parentElement;
+    let pt = null;
+    const offPt = ed.on('mouvement-point', (s) => { pt = { x: s.x, y: s.y }; });
+    const { layerToProject } = await import(`${ED}engine/compositor.js`);
+    const bx = ed.compositor.boxes.get(tc);
+    const at = (x, y) => { const q = layerToProject(bx, x, y), r = lay.getBoundingClientRect(), k = r.width / ed.project.settings.width; return { clientX: r.left + q.x * k, clientY: r.top + q.y * k }; };
+    if (dot && !dot.hidden) {
+      const from = at(0.5, 0.5), to = at(0.25, 0.75);
+      dot.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, ...from }));
+      dot.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 7, ...to }));
+      dot.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, ...to }));
+    }
+    const dragged = pt && Math.abs(pt.x - 0.25) < 0.01 && Math.abs(pt.y - 0.75) < 0.01;
+    dot?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const r0 = dot?.getBoundingClientRect(), centre = r0 && { x: r0.left + r0.width / 2, y: r0.top + r0.height / 2 }, want = at(pt?.x ?? 0, pt?.y ?? 0);
+    ok('aperçu : point à suivre glissé à la souris, flèches, poignée placée sur l’image', dragged && Math.abs(pt.x - 0.26) < 0.002 && centre && Math.hypot(centre.x - want.clientX, centre.y - want.clientY) < 1.5,
+      `point (${pt?.x.toFixed(3)}, ${pt?.y.toFixed(3)}), écart poignée ${centre ? Math.hypot(centre.x - want.clientX, centre.y - want.clientY).toFixed(2) : '?'} px`);
+    offPt();
 
     /* ---------- Suivi → images clés d'un titre ---------- */
     const title = ed.addGenerator('simple-title.title', 0);
@@ -198,32 +223,70 @@ export async function phase1() {
     const [u3, r3] = undoRedo(ed, vclips);
     ok('plans : annuler / rétablir', u3 === 1 && r3 === 3);
 
-    /* ---------- Ralenti fluide (flux optique) ---------- */
+    /* ---------- Ralenti fluide en direct (flux optique sur les images voisines) ---------- */
+    ed.mutate('test : format', (p) => { Object.assign(p.settings, { width: 160, height: 120 }); });
     const sqScene = (g, off) => { g.fillStyle = '#283040'; g.fillRect(0, 0, 160, 120); g.drawImage(obj, 30 + off, 36); };
     const mc = await place(await makeVideo('carre.mp4', 160, 120, 10, (g, i) => sqScene(g, i * 8)));
+    const truthAt = (off) => { const g = new OffscreenCanvas(160, 120).getContext('2d', { willReadFrequently: true }); sqScene(g, off); return g.getImageData(0, 0, 160, 120).data; };
+    const T = truthAt(12), F0 = truthAt(8), F1 = truthAt(16);
+    const errTo = (img, ref) => { let e = 0; for (let i = 0; i < ref.length; i += 4) e += Math.abs(img[i] - ref[i]); return e / (ref.length / 4); };
+    let eFade = 0;
+    for (let i = 0; i < T.length; i += 4) eFade += Math.abs((F0[i] + F1[i]) / 2 - T[i]);
+    eFade /= T.length / 4;
+    const mediaLive = ed.project.media.length;
+    ed.exec('mouvement.ralenti', { clipId: mc, factor: 2 });
+    const lm = clipOf(mc);
+    ok('ralenti en direct : vitesse ×0,5, effet en tête, aucun fichier créé', lm.speed === 0.5 && lm.effects[0]?.type === 'mouvement.ralenti' && ed.project.media.length === mediaLive && Math.abs(lm.out - lm.in - 10 / 30) < 1e-6, `vitesse ${lm.speed}, ${ed.project.media.length - mediaLive} média ajouté`);
+    const live = await grab(0.1); // temps média 1,5 image : entre les images 1 et 2 (décalage 12 px)
+    const eLive = errTo(live, T), eReal = errTo(await grab(2 / 30 / 0.5 + 0.001), truthAt(16)); // vraie image 2 décodée : plancher (compression)
+    ok('ralenti en direct : image intermédiaire aussi fidèle qu’une vraie image décodée, bien mieux qu’un fondu', eLive < eFade * 0.5 && eLive <= eReal * 1.15,
+      `écart ${eLive.toFixed(2)} ; vraie image ${eReal.toFixed(2)} ; fondu ${eFade.toFixed(2)}`);
+    const tl0 = performance.now();
+    for (let i = 0; i < 10; i++) await grab(0.1 + i / 300);
+    const msLive = (performance.now() - tl0) / 10;
+    const [u5, r5] = undoRedo(ed, () => clipOf(mc).speed === 0.5 && !!fx(clipOf(mc), 'ralenti'));
+    ok('ralenti en direct : annuler / rétablir', !u5 && r5, `rendu ${msLive.toFixed(1)} ms par image 160×120 (indicatif, machine de test)`);
+    ed.undo();
+
+    /* ---------- Ralenti fluide précalculé (option export lourd) ---------- */
     const mediaBefore = ed.project.media.length;
-    await ed.exec('mouvement.ralenti', { clipId: mc, factor: 2 });
+    await ed.exec('mouvement.ralenti', { clipId: mc, factor: 2, bake: true });
     const sm = clipOf(mc), smeta = ed.project.media.find((m) => m.id === sm.mediaId);
     ok('ralenti ×2 : nouveau média, durée doublée', ed.project.media.length === mediaBefore + 1 && Math.abs(smeta.duration - 19 / 30) < 0.02 && sm.speed === 1 && Math.abs(sm.out - smeta.duration) < 1e-6, `${smeta.duration.toFixed(3)} s`);
     const v = ed.pool.get(sm.mediaId).video, gg = new OffscreenCanvas(160, 120).getContext('2d', { willReadFrequently: true });
     const fr = await v.getFrame(3 / 30 + v.startTime); gg.drawImage(fr, 0, 0); fr.close();
     const got = gg.getImageData(0, 0, 160, 120).data;
-    const truthAt = (off) => { const g = new OffscreenCanvas(160, 120).getContext('2d', { willReadFrequently: true }); sqScene(g, off); return g.getImageData(0, 0, 160, 120).data; };
-    const T = truthAt(12), F0 = truthAt(8), F1 = truthAt(16);
-    let eI = 0, eF = 0;
-    for (let i = 0; i < T.length; i += 4) { eI += Math.abs(got[i] - T[i]); eF += Math.abs((F0[i] + F1[i]) / 2 - T[i]); }
-    ok('ralenti : image intermédiaire interpolée (mieux qu’un fondu)', eI < eF * 0.4, `écart ${(eI / 19200).toFixed(1)} contre fondu ${(eF / 19200).toFixed(1)}`);
+    const eBake = errTo(got, T), eLB = errTo(live, got);
+    ok('ralenti précalculé : image intermédiaire interpolée (mieux qu’un fondu)', eBake < eFade * 0.4, `écart ${eBake.toFixed(1)} contre fondu ${eFade.toFixed(1)}`);
+    ok('ralenti en direct ≈ précalculé (même algorithme)', eLB < eFade * 0.4, `écart direct / précalculé ${eLB.toFixed(1)} (fondu ${eFade.toFixed(1)})`);
     const [u4, r4] = undoRedo(ed, () => clipOf(mc).mediaId === sm.mediaId);
     ok('ralenti : annuler / rétablir', !u4 && r4);
 
-    /* ---------- Débruitage temporel ---------- */
+    /* ---------- Débruitage temporel en direct (images voisines), puis précalculé ---------- */
     const tn = rng(9);
     const tnc = await place(await makeVideo('bruit-t.mp4', 160, 120, 30, (g) => { const im = g.createImageData(160, 120); for (let i = 0; i < im.data.length; i += 4) { const val = 128 + (tn() - 0.5) * 80; im.data[i] = im.data[i + 1] = im.data[i + 2] = val; im.data[i + 3] = 255; } g.putImageData(im, 0, 0); }));
+    const imgStd = (d) => { let s2 = 0; for (let i = 0; i < d.length; i += 4) s2 += (d[i] - 128) ** 2; return Math.sqrt(s2 / (d.length / 4)); };
+    const l0 = imgStd(await grab(20 / 30 + 0.005));
+    ed.exec('mouvement.debruitage-temporel', { clipId: tnc, strength: 0.8 });
+    const l1 = imgStd(await grab(20 / 30 + 0.005));
+    ok('débruitage temporel en direct : bruit réduit, aucun fichier créé', l1 < l0 * 0.6 && fx(clipOf(tnc), 'debruitage-temporel') && !clipOf(tnc).ext.mouvement?.baked, `écart type ${l0.toFixed(1)} → ${l1.toFixed(1)}`);
+    ed.undo();
     const frameStd = async (clipId, k) => { const vv = ed.pool.get(clipOf(clipId).mediaId).video; const f = await vv.getFrame(k / 30 + vv.startTime); gg.drawImage(f, 0, 0); f.close(); const d = gg.getImageData(0, 0, 160, 120).data; let s2 = 0; for (let i = 0; i < d.length; i += 4) s2 += (d[i] - 128) ** 2; return Math.sqrt(s2 / (d.length / 4)); };
     const t0 = await frameStd(tnc, 20);
-    await ed.exec('mouvement.debruitage-temporel', { clipId: tnc, strength: 0.8 });
+    await ed.exec('mouvement.debruitage-temporel', { clipId: tnc, strength: 0.8, bake: true });
     const t1 = await frameStd(tnc, 20);
     ok('débruitage temporel : bruit réduit', t1 < t0 * 0.6 && clipOf(tnc).ext.mouvement?.baked?.kind === 'debruitage', `écart type ${t0.toFixed(1)} → ${t1.toFixed(1)}`);
+    // Scène qui défile (2 px par image) + bruit : comparée à la scène propre ; le recalage évite le flou de traînée.
+    const pn = rng(4), panAt = (g, i) => g.drawImage(bg, -20 - 2 * i, -20);
+    const pc0 = await place(await makeVideo('pan-bruit.mp4', 160, 120, 30, (g, i) => { panAt(g, i); const im = g.getImageData(0, 0, 160, 120); for (let k = 0; k < im.data.length; k += 4) { const nz = (pn() - 0.5) * 60; for (let c = 0; c < 3; c++) im.data[k + c] += nz; } g.putImageData(im, 0, 0); }));
+    const clean = (() => { const g = new OffscreenCanvas(160, 120).getContext('2d', { willReadFrequently: true }); panAt(g, 20); return g.getImageData(0, 0, 160, 120).data; })();
+    const rmsTo = (d) => { let s = 0, n = 0; for (let y = 12; y < 108; y++) for (let x = 12; x < 148; x++) { const o = (y * 160 + x) * 4; s += (d[o] - clean[o]) ** 2; n++; } return Math.sqrt(s / n); };
+    const tp = 20 / 30 + 0.005, p0 = rmsTo(await grab(tp));
+    ed.exec('mouvement.debruitage-temporel', { clipId: pc0, strength: 0.8 });
+    const setSearch = (v) => ed.mutate('test : recalage', (p) => { fx(p.clips.find((c) => c.id === pc0), 'debruitage-temporel').params.search = v; });
+    setSearch(0); const p1 = rmsTo(await grab(tp));
+    setSearch(3); const p2 = rmsTo(await grab(tp));
+    ok('débruitage temporel en direct : scène en mouvement plus proche de l’image propre, recalage utile', p2 < p0 * 0.8 && p2 < p1, `écart à l’image propre ${p0.toFixed(1)} → ${p1.toFixed(1)} sans recalage → ${p2.toFixed(1)} avec recalage ±3 px`);
 
     /* ---------- Mise à l'échelle ---------- */
     const grad = (W, H) => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4, val = 128 + 100 * Math.sin(((x + 0.5) / W) * 9) * Math.cos(((y + 0.5) / H) * 7); d[o] = d[o + 1] = d[o + 2] = val; d[o + 3] = 255; } return d; };
@@ -231,8 +294,19 @@ export async function phase1() {
     const errOf = (k) => { const r = M.resizeRGBA(small, 40, 30, 160, 120, k); let e = 0; for (let i = 0; i < r.length; i += 4) e += Math.abs(r[i] - big[i]); return e / (160 * 120); };
     const eL = errOf('lanczos'), eB = errOf('bilineaire');
     ok('mise à l’échelle : Lanczos plus fidèle que bilinéaire', eL < eB, `écart ${eL.toFixed(2)} contre ${eB.toFixed(2)}`);
+    // En direct : vidéo 80×60 dans un projet 320×240 (×4), comparée à la même image calculée à 320×240.
+    ed.mutate('test : format', (p) => { Object.assign(p.settings, { width: 320, height: 240 }); });
+    // Motif fin (période 5,5 et 7 px de la source) : l'agrandissement bilinéaire l'émousse, Lanczos le reconstruit.
+    const wave = (W, H) => { const s = W / 80, d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4, val = 128 + 90 * Math.sin((2 * Math.PI * (x + 0.5)) / s / 5.5) * Math.cos((2 * Math.PI * (y + 0.5)) / s / 7); d[o] = d[o + 1] = d[o + 2] = val; d[o + 3] = 255; } return d; };
+    const g80 = wave(80, 60), g320 = wave(320, 240);
+    const gc = await place(await makeVideo('degrade.mp4', 80, 60, 4, (g) => { const im = g.createImageData(80, 60); im.data.set(g80); g.putImageData(im, 0, 0); }));
+    const eUp = (d) => { let e = 0; for (let y = 20; y < 220; y++) for (let x = 20; x < 300; x++) { const o = (y * 320 + x) * 4; e += Math.abs(d[o] - g320[o]); } return e / (200 * 280); };
+    const eBil = eUp(await grab(0.05));
+    ed.exec('mouvement.echelle', { clipId: gc, kernel: 'lanczos' });
+    const eLz = eUp(await grab(0.05));
+    ok('mise à l’échelle en direct : Lanczos depuis les vrais pixels plus fidèle que l’agrandissement du moteur', eLz < eBil * 0.4 && fx(clipOf(gc), 'echelle'), `écart ${eLz.toFixed(2)} contre ${eBil.toFixed(2)} (bilinéaire)`);
     const uc = await place(await makeVideo('petit.mp4', 80, 60, 6, (g) => g.drawImage(bg, 0, 0)));
-    await ed.exec('mouvement.echelle', { clipId: uc, target: '2x', kernel: 'lanczos' });
+    await ed.exec('mouvement.echelle', { clipId: uc, target: '2x', kernel: 'lanczos', bake: true });
     const umeta = ed.project.media.find((m) => m.id === clipOf(uc).mediaId);
     ok('mise à l’échelle ×2 : nouveau média 160×120', umeta.width === 160 && umeta.height === 120, `${umeta.width}×${umeta.height}`);
 
