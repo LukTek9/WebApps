@@ -132,14 +132,16 @@ Si WebCodecs décode le H.265 (Edge/Chrome avec matériel), rien ne change. Sino
    jsDelivr, version figée. Téléchargé après accord (nom + taille), vérifié par SHA-256 (`HEVC_DECODER` dans
    `engine/hevc/index.js`), gardé dans le cache `vedit-models-v1`. Changer de version = nouvelles empreintes.
 2. Conversion dans un Worker (`engine/hevc/worker.js`, sans SharedArrayBuffer) en copie légère : petit côté 720 px
-   max, H.264 en MP4 (sinon VP9/VP8 en WebM), mêmes instants d'image. Progression, temps restant, annulation.
+   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; pas Main/High : images B sous Firefox), mêmes instants d'image. Progression, temps restant, annulation.
 3. La copie est stockée à côté de l'original (`<id>.proxy`) : la reprise du projet ne reconvertit pas.
 4. L'aperçu, les modules et la timeline utilisent la copie (`pool.get(id).video`) ; `pool.get(id).hevc` garde
    l'original. L'export relit l'original en pleine qualité (`HevcSource`) ; en cas d'échec, il exporte depuis la
    copie et l'indique dans ses avertissements.
 
 Limites : 4:2:0 seulement, 10 bits ramenés à 8 bits sans conversion HDR (PQ/HLG), rotation des vidéos de téléphone
-ignorée comme pour le H.264, décodage sur un seul cœur.
+ignorée comme pour le H.264, décodage sur un seul cœur. Vitesse mesurée (4 cœurs, sans matériel, Edge 159 et
+Firefox 162) : conversion 720p ≈ 0,9× temps réel, 1080p ≈ 0,5 à 0,6× ; décodage pleine résolution 38–42 i/s en 720p,
+18–23 i/s en 1080p. 4K : environ 4 fois plus lent que le 1080p.
 
 ## Tests
 

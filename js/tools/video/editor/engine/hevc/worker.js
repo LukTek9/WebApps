@@ -167,10 +167,13 @@ function i420(f, timestamp, duration) {
   });
 }
 
-/** Premier encodeur disponible : H.264 (MP4), sinon VP9 ou VP8 (WebM). */
+/**
+ * Premier encodeur disponible : H.264 Baseline (MP4), sinon VP9 ou VP8 (WebM), Main/High en dernier.
+ * Pas Main/High d'abord : Firefox y produit des images B, que Mp4Muxer (pts = dts) ne sait pas écrire.
+ */
 async function pickEncoder(width, height) {
-  const bitrate = Math.round(width * height * Math.min(fps, 60) * 0.1);
-  for (const [codec, container] of [['avc1.640028', 'mp4'], ['avc1.4d0028', 'mp4'], ['avc1.42e028', 'mp4'], ['vp09.00.31.08', 'webm'], ['vp8', 'webm']]) {
+  const bitrate = Math.round(width * height * Math.min(fps, 60) * 0.12);
+  for (const [codec, container] of [['avc1.42e028', 'mp4'], ['avc1.42e01f', 'mp4'], ['vp09.00.31.08', 'webm'], ['vp8', 'webm'], ['avc1.4d0028', 'mp4'], ['avc1.640028', 'mp4']]) {
     const cfg = { codec, width, height, bitrate, framerate: fps, ...(container === 'mp4' ? { avc: { format: 'avc' } } : {}) };
     if (typeof VideoEncoder !== 'undefined' && (await VideoEncoder.isConfigSupported(cfg).catch(() => ({}))).supported) return { cfg, container };
   }

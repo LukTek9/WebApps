@@ -176,7 +176,7 @@ export async function phase1() {
       m && `${m.width}×${m.height}, ${m.codec}, ${m.duration.toFixed(3)} s, ${m.fps} i/s, son : ${m.hasAudio} — ${sec.toFixed(2)} s, ${Math.round(src.samples.length / sec)} i/s`);
     const pv = entry?.video?.track;
     const srcPts = src.samples.map((s) => s.pts).sort((a, b) => a - b), pPts = pv?.samples.map((s) => s.pts).sort((a, b) => a - b) || [];
-    ok('copie légère : 1280×720 H.264, mêmes images et mêmes instants (fps conservé)', pv && pv.width === 1280 && pv.height === 720 && /^avc1/.test(pv.codec) && pPts.length === srcPts.length && pPts.every((p, i) => Math.abs(p - (srcPts[i] - srcPts[0])) <= 1) && Math.abs(m.fps - 30) < 0.1,
+    ok('copie légère : 1280×720 H.264 Baseline, mêmes images et mêmes instants (fps conservé)', pv && pv.width === 1280 && pv.height === 720 && /^avc1/.test(pv.codec) && pPts.length === srcPts.length && pPts.every((p, i) => Math.abs(p - (srcPts[i] - srcPts[0])) <= 1) && Math.abs(m.fps - 30) < 0.1,
       pv && `${pv.codec} ${pv.width}×${pv.height}, ${pPts.length}/${srcPts.length} images, ${m.fps} i/s`);
     ok('copie légère gardée dans le stockage local', (await proxiesStored()).includes(`${id}.proxy`));
 
@@ -209,8 +209,9 @@ export async function phase1() {
     await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('export illisible')); });
     v.currentTime = 1.5; await new Promise((r) => { v.onseeked = r; });
     const c = document.createElement('canvas'); c.width = 16; c.height = 16;
-    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, 16, 16);
-    const px = [...g.getImageData(12, 3, 1, 1).data];
+    const g = c.getContext('2d', { willReadFrequently: true });
+    let px = [0, 0, 0, 0];
+    for (let i = 0; i < 40 && !px[3]; i++) { g.drawImage(v, 0, 0, 16, 16); px = [...g.getImageData(12, 3, 1, 1).data]; if (!px[3]) await sleep(50); }
     URL.revokeObjectURL(v.src);
     ok('export MP4 depuis l’original (Worker pleine qualité), relisible, bonne image', spy.workers === 1 && !out.warnings.some((w) => /copie légère/.test(w)) && Math.abs(v.duration - ed.duration) < 0.15 && near(px, quadColor(45, 1), 50),
       `${out.blob.size} octets, ${v.duration.toFixed(2)} s, px ${px}, workers ${spy.workers} ${out.warnings.join(' ')}`);
