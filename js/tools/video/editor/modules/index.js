@@ -11,4 +11,5 @@ export default [
 'transitions-titres',
 'audio',
 'montage-avance',
+'mouvement',
 ];
