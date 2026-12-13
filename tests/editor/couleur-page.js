@@ -211,13 +211,34 @@ export async function phase1() {
     tl = performance.now();
     const id33 = await ed.exec('couleur.importer-lut', { name: 'echange.cube', text: cube(33, (r, g, b) => [b, g, r]) });
     const sw = await px('red');
-    ok('LUT .cube 33³ réduite à 7³ (rouge ↔ bleu)', near(sw, [60, 60, 200], 6) && ed.project.ext.couleur.luts[id33].size === 7, `${fmt(sw)} · ${Math.round(performance.now() - tl)} ms`);
+    ok('LUT .cube 33³ (rouge ↔ bleu ; table gardée en 17³)', near(sw, [60, 60, 200], 6) && ed.project.ext.couleur.luts[id33].size === 17, `${fmt(sw)} · ${Math.round(performance.now() - tl)} ms`);
     resetAll();
     const n = 5, rows = ['0 256 512 768 1023'];
     for (let ri = 0; ri < n; ri++) for (let gi = 0; gi < n; gi++) for (let bi = 0; bi < n; bi++) rows.push([bi, gi, ri].map((v) => Math.round((v / (n - 1)) * 1023)).join(' '));
     await ed.exec('couleur.importer-lut', { name: 'echange.3dl', text: rows.join('\n') });
     const sw3 = await px('red');
     ok('LUT .3dl (10 bits, rouge ↔ bleu)', near(sw3, [60, 60, 200], 6), fmt(sw3));
+    resetAll();
+    await ed.exec('couleur.importer-lut', { name: 'gamma.cube', text: cube(33, (r, g, b) => [r, g, b].map((v) => v ** (1 / 2.2))) });
+    const gm = await px('gray'), gr = await px('red');
+    const want = (v) => Math.round(255 * (v / 255) ** (1 / 2.2));
+    ok('LUT non linéaire (gamma 1/2,2) fidèle', near(gm, [want(128), want(128), want(128)], 4) && near(gr, [want(200), want(60), want(60)], 4), `${fmt(gm)} ${fmt(gr)} attendu ${want(128)}, [${want(200)},${want(60)}]`);
+    // Projet enregistré sans coefficients (version précédente) : l'effet est reconstruit depuis la table.
+    resetAll();
+    const src = Object.values(ed.project.ext.couleur.luts).find((l) => l.name === 'test' && l.size === 9) || Object.values(ed.project.ext.couleur.luts)[0];
+    ed.mutate('test : LUT ancienne', (p) => { p.ext.couleur.luts.lutancienne = { name: 'ancienne', size: src.size, data: src.data }; });
+    ed.exec('couleur.appliquer-lut', { id: 'lutancienne' });
+    const old = await px('red');
+    ok('LUT d’un projet sans coefficients reconstruite', ed.registry.effects.has('couleur.lutancienne') && fxOf(clipA(), 'lutancienne') && !near(old, orig.red, 10), fmt(old));
+    // Repli : shader refusé par le GPU → message, aucun effet ajouté, aucune erreur console.
+    resetAll();
+    const real = WebGL2RenderingContext.prototype.getProgramParameter;
+    WebGL2RenderingContext.prototype.getProgramParameter = function (prog, pname) { return pname === this.LINK_STATUS ? false : real.call(this, prog, pname); };
+    let refusedId;
+    try { refusedId = await ed.exec('couleur.importer-lut', { name: 'refusee.cube', text: cube(5, (r, g, b) => [g, b, r]) }); } finally { WebGL2RenderingContext.prototype.getProgramParameter = real; }
+    const msg = [...document.querySelectorAll('.ve-toast--error')].map((t) => t.textContent).join(' ');
+    const after = await px('red');
+    ok('repli si le shader ne compile pas (message, rien d’appliqué)', refusedId === null && !clipA().effects.length && /processeur graphique/.test(msg) && near(after, orig.red, 3), msg);
     let bad = '';
     try { await ed.exec('couleur.importer-lut', { name: 'x.cube', text: 'LUT_3D_SIZE 4\n0 0 0' }); } catch (e) { bad = e.message; }
     ok('LUT invalide refusée avec un message', /LUT/.test(bad), bad);

@@ -227,30 +227,29 @@ void main() {
 
 export const SECONDAIRE_DEFAULTS = Object.fromEntries(SECONDAIRE.params.map((p) => [p.key, p.default]));
 
-/** Effet LUT 3D : la table (N³ entrées, rouge variant le plus vite) est écrite dans le shader. */
-export function lutEffect(id, name, size, rgb) {
-  const N = size;
-  const fmt = (v) => (Math.round(v * 1000) / 1000).toString();
-  const entries = [];
-  for (let i = 0; i < N * N * N; i++) entries.push(`vec3(${fmt(rgb[i * 3])},${fmt(rgb[i * 3 + 1])},${fmt(rgb[i * 3 + 2])})`);
+/** Effet LUT 3D, approchée par un polynôme (voir lut.js) : coef[m * 3 + c] pour le monôme m ; sqrt : entrée en √c. */
+export function lutEffect(id, name, { coef, sqrt }, monomials) {
+  const deg = Math.max(...monomials.flat());
+  const pows = (v, x) => Array.from({ length: deg - 1 }, (_, k) => `${v}${k + 2} = ${v}${k + 1} * ${v}1`).join(', ');
+  const term = ([i, j, k], m) => {
+    const f = [i && `x${i}`, j && `y${j}`, k && `z${k}`].filter(Boolean).join(' * ') || '1.0';
+    const v = [0, 1, 2].map((c) => String(coef[m * 3 + c]));
+    return `  o += vec3(${v.join(', ')}) * (${f});`;
+  };
   return {
     id,
     name: `LUT : ${name}`,
     category: 'Couleur',
     params: [range('amount', 'Intensité', 0, 1, 1), SPLIT],
     shader: `${COMMON}
-const int N = ${N};
-const vec3 T[${N * N * N}] = vec3[](${entries.join(',')});
-vec3 at(ivec3 i) { return T[i.x + N * (i.y + N * i.z)]; }
 vec3 lut(vec3 c) {
-  vec3 p = clamp(c, 0.0, 1.0) * float(N - 1);
-  ivec3 i = min(ivec3(floor(p)), ivec3(N - 2));
-  vec3 f = p - vec3(i);
-  vec3 x00 = mix(at(i), at(i + ivec3(1, 0, 0)), f.x);
-  vec3 x10 = mix(at(i + ivec3(0, 1, 0)), at(i + ivec3(1, 1, 0)), f.x);
-  vec3 x01 = mix(at(i + ivec3(0, 0, 1)), at(i + ivec3(1, 0, 1)), f.x);
-  vec3 x11 = mix(at(i + ivec3(0, 1, 1)), at(i + ivec3(1, 1, 1)), f.x);
-  return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+  vec3 p = ${sqrt ? 'sqrt(clamp(c, 0.0, 1.0))' : 'clamp(c, 0.0, 1.0)'} * 2.0 - 1.0;
+  float x1 = p.r, ${pows('x')};
+  float y1 = p.g, ${pows('y')};
+  float z1 = p.b, ${pows('z')};
+  vec3 o = vec3(0.0);
+${monomials.map(term).join('\n')}
+  return o;
 }
 void main() {
   vec4 s = texture(u_src, v_uv);

@@ -1,10 +1,15 @@
 /**
- * lut.js — Lecture des LUT 3D (.cube, .3dl), réduction à 7³ au plus, (dé)sérialisation compacte.
+ * lut.js — Lecture des LUT 3D (.cube, .3dl), ajustement polynomial, (dé)sérialisation compacte.
  * Table : Float32Array de N³ × 3 valeurs, rouge variant le plus vite, valeurs 0..1.
+ *
+ * L'API d'effet n'offre aucune texture : une table écrite dans le shader (tableau constant) fait exploser
+ * l'édition de liens Direct3D (ANGLE), jusqu'à perdre le contexte. La LUT est donc approchée par un polynôme
+ * de degré 4 en (r, v, b) (35 coefficients par canal, moindres carrés sur toute la table) : shader minuscule.
+ * shortcut: exact pour les LUT lisses (courbes, matrices, looks doux), approché pour les LUT à cassures nettes
+ * (l'écart est mesuré et affiché) ; passer à une vraie LUT 33³ dès que le compositeur accepte une texture.
  */
-// shortcut: table écrite dans le shader (l'API d'effet n'a pas de texture) ; au-delà de 7³ l'édition de liens
-// Direct3D (ANGLE) prend des secondes. Passer à 33³ dès que le compositeur accepte une texture LUT.
-export const MAX_SIZE = 7;
+/** Taille gardée dans le projet (données d'origine, pour un futur rendu exact par texture). */
+export const MAX_SIZE = 17;
 
 /** .cube : LUT_3D_SIZE N, puis N³ lignes « r g b » (rouge le plus rapide). */
 function parseCube(text) {
@@ -45,7 +50,7 @@ function parse3dl(text) {
 }
 
 /** Réduit à MAX_SIZE par interpolation trilinéaire (exact pour 33, 65… car les nœuds coïncident). */
-function shrink({ size: n, data }) {
+export function shrink({ size: n, data }) {
   if (n <= MAX_SIZE) return { size: n, data };
   const N = MAX_SIZE, out = new Float32Array(N ** 3 * 3);
   const at = (r, g, b, c) => data[(r + n * (g + n * b)) * 3 + c];
@@ -70,8 +75,76 @@ export function parseLut(text, fileName = 'lut.cube') {
   const is3dl = /\.3dl$/i.test(fileName);
   const lut = is3dl ? parse3dl(text) : parseCube(text);
   if (lut.data.length !== lut.size ** 3 * 3 || lut.data.some((v) => !Number.isFinite(v))) throw new Error('LUT illisible : valeurs manquantes ou invalides.');
-  const small = shrink(lut);
-  return { name: (lut.title || fileName.replace(/\.[^.]+$/, '')).slice(0, 40), size: small.size, data: small.data };
+  return { name: (lut.title || fileName.replace(/\.[^.]+$/, '')).slice(0, 40), size: lut.size, data: lut.data };
+}
+
+export const DEGREE = 5;
+/** Monômes x^i y^j z^k de degré ≤ DEGREE, en coordonnées centrées (2c − 1) ou (2√c − 1). */
+export const MONOMIALS = [];
+for (let d = 0; d <= DEGREE; d++) for (let i = d; i >= 0; i--) for (let j = d - i; j >= 0; j--) MONOMIALS.push([i, j, d - i - j]);
+
+function basis(r, g, b, out, sqrt) {
+  const p = [r, g, b].map((v) => { const x = 2 * (sqrt ? Math.sqrt(v) : v) - 1, a = [1]; for (let k = 1; k <= DEGREE; k++) a.push(a[k - 1] * x); return a; });
+  MONOMIALS.forEach(([i, j, k], m) => { out[m] = p[0][i] * p[1][j] * p[2][k]; });
+}
+
+/**
+ * Polynôme d'une table : { coef (monôme × 3), sqrt, rms, max } (écarts en 0..1). Deux espaces d'entrée sont essayés
+ * (linéaire, et racine carrée qui suit mieux les courbes gamma/log) : le meilleur est gardé.
+ */
+export function fitLut(lut) {
+  const a = fitIn(lut, false), b = fitIn(lut, true);
+  return b.rms < a.rms ? b : a;
+}
+function fitIn({ size: n, data }, sqrt) {
+  const M = MONOMIALS.length, ata = new Float64Array(M * M), atb = new Float64Array(M * 3), v = new Float64Array(M);
+  const each = (fn) => {
+    for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) {
+      basis(r / (n - 1), g / (n - 1), b / (n - 1), v, sqrt);
+      fn((r + n * (g + n * b)) * 3);
+    }
+  };
+  each((o) => {
+    for (let p = 0; p < M; p++) {
+      const vp = v[p];
+      for (let q = p; q < M; q++) ata[p * M + q] += vp * v[q];
+      for (let c = 0; c < 3; c++) atb[p * 3 + c] += vp * data[o + c];
+    }
+  });
+  for (let p = 0; p < M; p++) { ata[p * M + p] += 1e-9; for (let q = 0; q < p; q++) ata[p * M + q] = ata[q * M + p]; }
+  // Élimination de Gauss avec pivot partiel, trois seconds membres à la fois.
+  for (let col = 0; col < M; col++) {
+    let piv = col;
+    for (let r = col + 1; r < M; r++) if (Math.abs(ata[r * M + col]) > Math.abs(ata[piv * M + col])) piv = r;
+    if (piv !== col) {
+      for (let k = 0; k < M; k++) [ata[col * M + k], ata[piv * M + k]] = [ata[piv * M + k], ata[col * M + k]];
+      for (let c = 0; c < 3; c++) [atb[col * 3 + c], atb[piv * 3 + c]] = [atb[piv * 3 + c], atb[col * 3 + c]];
+    }
+    const d = ata[col * M + col];
+    for (let r = col + 1; r < M; r++) {
+      const f = ata[r * M + col] / d;
+      if (!f) continue;
+      for (let k = col; k < M; k++) ata[r * M + k] -= f * ata[col * M + k];
+      for (let c = 0; c < 3; c++) atb[r * 3 + c] -= f * atb[col * 3 + c];
+    }
+  }
+  const coef = new Float64Array(M * 3);
+  for (let r = M - 1; r >= 0; r--) for (let c = 0; c < 3; c++) {
+    let s = atb[r * 3 + c];
+    for (let k = r + 1; k < M; k++) s -= ata[r * M + k] * coef[k * 3 + c];
+    coef[r * 3 + c] = s / ata[r * M + r];
+  }
+  const out = Array.from(coef, (x) => Number(x.toPrecision(7)));
+  let se = 0, max = 0, cnt = 0;
+  each((o) => {
+    for (let c = 0; c < 3; c++) {
+      let y = 0;
+      for (let m = 0; m < M; m++) y += out[m * 3 + c] * v[m];
+      const e = Math.abs(Math.min(1, Math.max(0, y)) - data[o + c]);
+      se += e * e; max = Math.max(max, e); cnt++;
+    }
+  });
+  return { coef: out, sqrt, rms: Math.sqrt(se / cnt), max };
 }
 
 /** Table → texte base64 (8 bits par valeur) pour project.ext ; l'inverse restitue 0..1. */

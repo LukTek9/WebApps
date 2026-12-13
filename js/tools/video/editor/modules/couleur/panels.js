@@ -335,7 +335,7 @@ export function mountLut(el, ed) {
     const applied = clip.effects.filter((f) => f.type.startsWith(`${PREFIX}lut`));
     return [
       api.button('Importer une LUT (.cube, .3dl)…', () => ed.exec('couleur.importer-lut'), { class: 'btn-primary couleur__btn' }),
-      section('LUT du projet', ...(luts.length ? luts.map(([id, l]) => h('div', { class: 'couleur__lut' }, h('span', {}, `${l.name} (${l.size}³)`), api.button('Appliquer', () => ed.exec('couleur.appliquer-lut', { id })))) : [h('p', { class: 've-empty' }, 'Aucune LUT importée.')])),
+      section('LUT du projet', ...(luts.length ? luts.map(([id, l]) => h('div', { class: 'couleur__lut' }, h('span', {}, `${l.name}${l.err > 0.5 ? ` · écart ${l.err}/255` : ''}`), api.button('Appliquer', () => ed.exec('couleur.appliquer-lut', { id })))) : [h('p', { class: 've-empty' }, 'Aucune LUT importée.')])),
       section('Sur ce clip', ...(applied.length ? applied.map((fx) => h('div', {}, h('strong', {}, ed.registry.effects.get(fx.type)?.name || fx.type), api.slider(clip, fx, 'amount'))) : [h('p', { class: 've-empty' }, 'Aucune LUT appliquée.')])),
     ];
   });
