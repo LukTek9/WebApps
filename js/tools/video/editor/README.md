@@ -147,6 +147,28 @@ même piste : la transition est centrée sur la coupe (A prolongé de d/2 après
 point de sortie, ou figé ; B commencé d/2 avant). `under` = image avec A, `over` = B posé dessus : toutes les
 transitions existantes s'appliquent. Module de la transition absent : fondu simple. Sans voisin : entrée classique.
 
+### Audio : automation des effets, mixage par piste, latence
+
+`create(ctx, valeurs, info)` : `valeurs` = paramètres à l'instant de départ (images clés comprises) ; `info` =
+`{ clip, fx, rate, start, end (temps local du clip), at(tLocal) → temps contexte, local(tContexte) → temps local,
+value(clé, tLocal), automate(audioParam, clé, map?) }`. `automate` programme les images clés de l'effet sur un
+AudioParam (rampes linéaires ; avec `map`, courbe échantillonnée toutes les 10 ms). Une image clé posée pile à la fin
+du clip est jouée. Le nœud renvoyé peut déclarer `latency` (secondes) : la source part plus tôt d'autant.
+Mesure : un ScriptProcessor de 512 échantillons retarde de **1024** échantillons (21 ms à 48 kHz).
+
+```js
+api.audioEffect({ id: 'niveau', name: 'Niveau', params: [{ key: 'db', label: 'Gain (dB)', type: 'range', min: -60, max: 12, default: 0 }],
+  create(ctx, v, info) { const g = ctx.createGain(); info.automate(g.gain, 'db', (db) => 10 ** (db / 20)); return { input: g, output: g }; } });
+```
+
+`api.audioWorklet(url)` : module AudioWorklet chargé dans chaque contexte (lecture et export) avant le mixage ;
+`new AudioWorkletNode(ctx, 'nom')` est alors utilisable dans `create`.
+
+Mixage par piste dans le moteur (tous facultatifs, neutres par défaut ; un clip ajouté est mixé par sa piste) :
+`track.mix = { params: { volume, pan }, keyframes }` (temps timeline), `track.solo`, `track.muted`, `track.bus` ;
+`project.mix = { master: { params: { volume }, keyframes }, limiter: { enabled, threshold: dBFS, release }, buses:
+[{ id, name, muted?, mix }] }`. Pendant la lecture, `editor.audio.meter(idPiste | idBus | 'master')` → AnalyserNode.
+
 Transition : `glsl` définit `vec4 transition(vec4 under, vec4 over, float p, vec2 uv)` (p : 0 → 1 à l'entrée,
 1 → 0 à la sortie). Fusion : `glsl` définit `vec3 blend(vec3 src, vec3 dst)`.
 
