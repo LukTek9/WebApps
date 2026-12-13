@@ -145,6 +145,23 @@ Firefox 162) : conversion 720p ≈ 0,9× temps réel, 1080p ≈ 0,5 à 0,6× ; d
 
 ## Tests
 
+Lanceur commun : `tests/editor/harness.mjs` (serveur statique, Edge/Chrome headless, client DevTools). À la fermeture,
+il arrête tout le navigateur lancé (sous Windows : arbre de processus, puis processus restants de son profil) et
+vérifie que le port de débogage (`--port` + 1000) est libéré. Il refuse de démarrer sur un port déjà occupé.
+
+```js
+import { main } from './harness.mjs';
+main({ name: 'mon-module', port: 8790 }, async (s) => {
+  await s.open('#video-editor');
+  s.report(await s.cdp.eval(`import('${s.base}tests/editor/ma-page.js').then((m) => m.run())`));
+}); // bilan, erreurs console, fermeture propre, code de sortie
+```
+
+Encodage H.264 dans un module : `pickAvc(w, h, fps, { bitrate?, profiles? })` de `export/codecs.js` renvoie la première
+configuration VideoEncoder acceptée (High → Main → Baseline ; `profiles: ['baseline']` évite les images B), ou null.
+
+Extensions du moteur : `node tests/editor/moteur.mjs [--only textures,audio]` (ANGLE Direct3D 11 sous Windows).
+
 `node tests/editor/run.mjs` (Edge ou Chrome headless, aucun paquet à installer). H.265 : `node tests/editor/hevc.mjs`
 (télécharge le vrai décodeur ; vidéo de test `tests/editor/fixtures/hevc-1080p.mp4`, encodée par x265). Options : `--port`,
 `--browser <chemin>`, `--shots <dossier>`, `--headed`.
