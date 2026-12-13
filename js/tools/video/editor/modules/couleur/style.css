@@ -1,0 +1,13 @@
+/* Module Étalonnage couleur : classes préfixées couleur__ */
+.couleur__bar, .couleur__tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
+.couleur__btn { min-height: 44px; padding: var(--space-1) var(--space-3); }
+.couleur__btn[aria-pressed="true"] { background: var(--color-primary-soft); border-color: var(--ve-accent); color: var(--ve-ink); font-weight: var(--font-weight-medium); }
+.couleur__wheels { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--space-2); }
+.couleur__wheelbox { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); }
+.couleur__wheelbox .ve-param { width: 100%; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.couleur__wheel { width: 112px; height: 112px; border-radius: 50%; touch-action: none; cursor: crosshair; }
+.couleur__curve { width: 100%; max-width: 260px; aspect-ratio: 13 / 10; border-radius: var(--radius-sm); touch-action: none; cursor: ns-resize; }
+.couleur__scope { width: 100%; aspect-ratio: 16 / 9; background: #0b0b0e; border-radius: var(--radius-sm); }
+.couleur__wheel:focus-visible, .couleur__curve:focus-visible { outline: 3px solid var(--ve-accent); outline-offset: 2px; }
+.couleur__legend { color: var(--ve-muted); font-size: 0.85em; margin: 0; }
+.couleur__lut { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
