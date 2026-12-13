@@ -9,7 +9,8 @@
  *      transition d'entrée/sortie, sur l'accumulateur.
  * Convention : textures en repère GL (origine en bas à gauche) après l'étape 1.
  */
-import { clipAt, mediaTime, paramValues, clipDuration } from '../core/project.js';
+import { clipAt, mediaTime, paramValues, clipDuration, clipEnd } from '../core/project.js';
+import { clamp } from '../core/util.js';
 
 const VS = `#version 300 es
 in vec2 a_pos; out vec2 v_uv;
@@ -26,6 +27,54 @@ void main() { outColor = texture(u_src, vec2(v_uv.x, 1.0 - v_uv.y)); }`;
 const COPY_FS = `${HEAD}uniform sampler2D u_src;
 void main() { outColor = vec4(texture(u_src, v_uv).rgb, 1.0); }`;
 
+/** Place un calque w×h (u_size) au décalage entier u_off dans un cadre plus grand ; transparent autour. */
+const EXPAND_FS = `${HEAD}uniform sampler2D u_src; uniform vec2 u_off; uniform vec2 u_size;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) - ivec2(u_off);
+  outColor = (p.x < 0 || p.y < 0 || p.x >= int(u_size.x) || p.y >= int(u_size.y)) ? vec4(0.0) : texelFetch(u_src, p, 0);
+}`;
+
+/** Masque d'effet : entrée (u_a) hors masque, sortie de l'effet (u_b) dedans. */
+const MIX_FS = `${HEAD}uniform sampler2D u_a; uniform sampler2D u_b; uniform sampler2D u_m;
+void main() { outColor = mix(texture(u_a, v_uv), texture(u_b, v_uv), texture(u_m, v_uv).r); }`;
+
+/** Masque de clip : multiplie l'alpha du calque. */
+const ALPHA_FS = `${HEAD}uniform sampler2D u_src; uniform sampler2D u_m;
+void main() { vec4 c = texture(u_src, v_uv); outColor = vec4(c.rgb, c.a * texture(u_m, v_uv).r); }`;
+
+/** Comparaison avant/après : gauche = sans effets, droite = rendu, trait blanc d'un pixel. */
+const SPLIT_FS = `${HEAD}uniform sampler2D u_a; uniform sampler2D u_b; uniform float u_pos; uniform vec2 u_res;
+void main() {
+  vec3 c = v_uv.x < u_pos ? texture(u_a, v_uv).rgb : texture(u_b, v_uv).rgb;
+  if (abs(v_uv.x - u_pos) * u_res.x < 0.5) c = vec3(1.0);
+  outColor = vec4(c, 1.0);
+}`;
+
+/** Transition par défaut d'un fondu croisé dont le module est absent. */
+const DISSOLVE = { id: 'core.dissolve', params: [], glsl: 'vec4 transition(vec4 under, vec4 over, float p, vec2 uv) { return mix(under, over, p); }' };
+
+/** Clip voisin qui finit pile au début de `clip` sur la même piste. */
+const prevNeighbor = (p, clip) => p.clips.find((c) => c.trackId === clip.trackId && c !== clip && c.enabled && Math.abs(clipEnd(c) - clip.start) < 1e-3);
+/** Le clip suivant entre-t-il en fondu croisé avec `clip` ? */
+const nextCross = (p, clip) => p.clips.some((c) => c.trackId === clip.trackId && c !== clip && c.enabled && c.transitions?.in?.cross && Math.abs(c.start - clipEnd(clip)) < 1e-3);
+
+/**
+ * Fondu enchaîné sur une piste à t : un clip B dont transitions.in a `cross: true` et un voisin A qui finit pile à
+ * son début. La transition (durée d) est centrée sur la coupe : A continue d/2 après sa fin (images au-delà du point
+ * de sortie, ou dernière image figée), B commence d/2 avant son début. → { a, b, p, trans } ou null.
+ */
+export function crossAt(project, trackId, t) {
+  for (const b of project.clips) {
+    const tin = b.transitions?.in;
+    if (b.trackId !== trackId || !b.enabled || !tin?.cross || !(tin.duration > 0)) continue;
+    const half = tin.duration / 2;
+    if (t < b.start - half - 1e-6 || t >= b.start + half - 1e-6) continue;
+    const a = prevNeighbor(project, b);
+    if (a && (a.mediaId || a.generator) && (b.mediaId || b.generator)) return { a, b, p: clamp((t - (b.start - half)) / tin.duration, 0, 1), trans: tin };
+  }
+  return null;
+}
+
 /** Échantillonne une LUT 3D (texture N×N×N) aux centres des texels : exacte pour une table linéaire. */
 const LUT3D_GLSL = 'vec3 ve_lut3d(highp sampler3D t, vec3 c) { vec3 n = vec3(textureSize(t, 0)); return texture(t, (clamp(c, 0.0, 1.0) * (n - 1.0) + 0.5) / n).rgb; }';
 
@@ -36,6 +85,20 @@ function textureUniforms(def) {
   const lines = list.map(([k, t]) => `uniform ${t?.type === '3d' ? 'highp sampler3D' : 'sampler2D'} u_${k};`);
   if (list.some(([, t]) => t?.type === '3d')) lines.push(LUT3D_GLSL);
   return `${lines.join('\n')}\n`;
+}
+
+/** Offsets d'images voisines d'un effet (frames: [-1, 1] ou { offsets, unit }). */
+export const frameOffsets = (def) => (Array.isArray(def?.frames) ? def.frames : def?.frames?.offsets || []);
+/** Nom GLSL de l'image voisine k : -1 → u_prev, 1 → u_next, -2 → u_prev2… */
+export const frameName = (k) => `u_${k < 0 ? 'prev' : 'next'}${Math.abs(k) > 1 ? Math.abs(k) : ''}`;
+
+/** Uniformes des extensions déclarées seulement si l'effet les demande (en-tête inchangé sinon). */
+function extraUniforms(def) {
+  let s = '';
+  const ks = frameOffsets(def);
+  if (ks.length) s += `${ks.map((k) => `uniform sampler2D ${frameName(k)};`).join('\n')}\nuniform float u_phase;\nuniform float u_frameDt;\n`;
+  if (def?.canvas === 'project') s += 'uniform vec4 u_content;\n';
+  return s;
 }
 
 /** Déclarations GLSL des paramètres d'une définition (range/checkbox/select → float, color → vec3). */
@@ -181,7 +244,7 @@ export class Compositor {
 
   effectShader(def, pass) {
     const src = Array.isArray(def.shader) ? def.shader[pass] : def.shader;
-    return `${HEAD}uniform sampler2D u_src;\nuniform sampler2D u_orig;\nuniform vec2 u_res;\nuniform float u_time;\nuniform int u_pass;\n${paramUniforms(def)}\n${textureUniforms(def)}${src}`;
+    return `${HEAD}uniform sampler2D u_src;\nuniform sampler2D u_orig;\nuniform vec2 u_res;\nuniform float u_time;\nuniform int u_pass;\n${paramUniforms(def)}\n${textureUniforms(def)}${extraUniforms(def)}${src}`;
   }
 
   /** Texture vide 1×1 : un sampler sans données ne doit pas retomber sur l'unité 0 (types de samplers mélangés). */
@@ -313,79 +376,229 @@ void main() {
   }
 
   /**
+   * Plan de rendu à t, de bas en haut : { clip } ou { a, b, p, trans } (fondu enchaîné centré sur la coupe entre
+   * deux clips voisins d'une même piste, voir crossAt).
+   */
+  plan(project, t) {
+    const out = [];
+    for (const tr of project.tracks) {
+      if (tr.kind !== 'video' || tr.hidden) continue;
+      const x = crossAt(project, tr.id, t);
+      if (x) { out.push(x); continue; }
+      const c = clipAt(project, tr.id, t);
+      if (c && (c.mediaId || c.generator)) out.push({ clip: c });
+    }
+    return out;
+  }
+
+  /** Envoie la source au GPU (texture par emplacement ; images fixes gardées par média). */
+  #upload(s, key) {
+    const gl = this.gl;
+    if (s.image) {
+      let tex = this.imageTex.get(s.mediaId);
+      if (!tex) { tex = this.#newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.image); this.imageTex.set(s.mediaId, tex); }
+      return tex;
+    }
+    const tex = this.srcTex[key] ||= this.#newTex();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.el);
+    return tex;
+  }
+
+  /** Source ajustée au cadre (proportions conservées), puis placée dans le cadre du projet si g.expanded. */
+  #fitted(s, key, g) {
+    let layer = this.#target(g.fw, g.fh);
+    this.#draw(FIT_FS, layer, { u_src: this.#upload(s, key) });
+    if (g.expanded) {
+      const big = this.#target(g.RW, g.RH);
+      this.#draw(EXPAND_FS, big, { u_src: layer.tex }, { u_off: g.off, u_size: [g.fw, g.fh] });
+      layer = big;
+    }
+    return layer;
+  }
+
+  /** Images voisines d'un effet : { u_prev, u_next, u_prev2… } + u_phase (position entre deux images source). */
+  async #neighbors(clip, t, frames, g, slot) {
+    const offsets = frameOffsets({ frames });
+    const unit = frames.unit === 'source' ? 'source' : 'timeline';
+    const project = g.project, video = clip.mediaId ? this.env.pool.get(clip.mediaId)?.video : null;
+    const texs = {};
+    let phase = 0, base = null;
+    if (unit === 'source' && video?.sampleAt) {
+      const m = Math.max(0, mediaTime(clip, t)) + video.startTime;
+      base = video.sampleAt(m).pts / 1e6;
+      phase = clamp((m - base) / video.frameDuration, 0, 1);
+      // Tampon du décodeur assez grand pour garder les voisines (lecture avant sans redécodage).
+      if ('maxBuffer' in video) video.maxBuffer = Math.max(video.maxBuffer, 2 * Math.max(...offsets.map(Math.abs)) + 6);
+    }
+    const end = clipEnd(clip) - 1e-4;
+    for (const k of offsets) {
+      let tt = t + k / project.settings.fps;
+      if (base != null) tt = clip.start + (base + (k + 0.5) * video.frameDuration - video.startTime - clip.in) / clip.speed;
+      tt = clamp(tt, clip.start, end);
+      const key = `n${slot}_${k}`;
+      const s = await this.#source(clip, tt, project, key).catch(() => null);
+      try {
+        texs[frameName(k)] = s ? this.#fitted(s, key, g).tex : this.#dummy(false);
+      } finally { s?.frame?.close(); }
+    }
+    return { texs, phase };
+  }
+
+  /** Masques combinés (R = couverture) à la taille w×h, ou null : clip.masks ou fx.masks. */
+  async #mask(list, clip, local, w, h) {
+    const reg = this.env.registry;
+    const active = (list || []).filter((m) => m && m.enabled !== false && reg.masks?.get(m.type));
+    if (!active.length) return null;
+    const gl = this.gl;
+    let acc = this.#target(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, acc.fb);
+    gl.viewport(0, 0, w, h);
+    const v0 = (active[0].mode || 'add') === 'add' ? 0 : 1;
+    gl.clearColor(v0, v0, v0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    for (const m of active) {
+      const def = reg.masks.get(m.type);
+      const values = { ...Object.fromEntries((def.params || []).map((p) => [p.key, p.default])), ...paramValues(m, local) };
+      const texs = def.textures ? await this.defTextures(def, { clip, mask: m, values, time: local, width: w, height: h, scale: this.scale }) : {};
+      const out = this.#target(w, h);
+      this.#draw(this.maskShader(def), out, { u_prevMask: acc.tex, ...texs }, {
+        ...Compositor.paramUniformValues(def, values), u_res: [w, h], u_time: local,
+        u_mode: { add: 0, subtract: 1, intersect: 2 }[m.mode || 'add'] ?? 0, u_invert: m.invert ? 1 : 0,
+      });
+      acc = out;
+    }
+    return acc;
+  }
+
+  maskShader(def) {
+    return `${HEAD}uniform sampler2D u_prevMask; uniform vec2 u_res; uniform float u_time; uniform float u_mode; uniform float u_invert;
+${paramUniforms(def)}
+${textureUniforms(def)}${def.glsl}
+void main() {
+  float m = clamp(mask(v_uv), 0.0, 1.0);
+  if (u_invert > 0.5) m = 1.0 - m;
+  float a = texture(u_prevMask, v_uv).r;
+  float r = u_mode < 0.5 ? max(a, m) : u_mode < 1.5 ? a * (1.0 - m) : min(a, m);
+  outColor = vec4(r, r, r, 1.0);
+}`;
+  }
+
+  /**
+   * Un clip : source → ajustement → effets (textures, voisines, débordement, masques d'effet) → masques du clip
+   * → composition sur acc. Renvoie le nouvel accumulateur. o : { bypass (sans effets), trans: { rec, progress } | null }.
+   */
+  async #layer(clip, s, t, slot, acc, o = {}) {
+    const reg = this.env.registry, project = o.project, scale = this.scale;
+    const RW = this.width, RH = this.height;
+    const fit = Math.min(RW / s.w, RH / s.h);
+    const fw = Math.max(1, Math.round(s.w * fit)), fh = Math.max(1, Math.round(s.h * fit));
+    const off = [Math.floor((RW - fw) / 2), Math.floor((RH - fh) / 2)];
+    const g = { project, RW, RH, fw, fh, off, expanded: false };
+    let layer = this.#fitted(s, slot, g), lw = fw, lh = fh;
+    const content = () => (g.expanded ? [off[0] / RW, off[1] / RH, (off[0] + fw) / RW, (off[1] + fh) / RH] : [0, 0, 1, 1]);
+    const local = t - clip.start;
+    for (const fx of o.bypass ? [] : clip.effects) {
+      if (!fx.enabled) continue;
+      const def = reg.effects.get(fx.type);
+      if (!def) continue;
+      if (def.canvas === 'project' && !g.expanded) {
+        const big = this.#target(RW, RH);
+        this.#draw(EXPAND_FS, big, { u_src: layer.tex }, { u_off: off, u_size: [fw, fh] });
+        layer = big; lw = RW; lh = RH; g.expanded = true;
+      }
+      const values = paramValues(fx, local);
+      const uniforms = { ...Compositor.paramUniformValues(def, values), u_res: [lw, lh], u_time: local, u_content: content() };
+      let texs = def.textures ? await this.defTextures(def, { clip, fx, values, time: local, width: lw, height: lh, project, scale }) : {};
+      if (def.frames) {
+        const nb = await this.#neighbors(clip, t, def.frames, g, slot);
+        texs = { ...texs, ...nb.texs };
+        Object.assign(uniforms, { u_phase: nb.phase, u_frameDt: 1 / project.settings.fps });
+      }
+      const passes = Array.isArray(def.shader) ? def.shader.length : 1;
+      const orig = layer;
+      for (let pass = 0; pass < passes; pass++) {
+        const out = this.#target(lw, lh);
+        this.#draw(this.effectShader(def, pass), out, { u_src: layer.tex, u_orig: orig.tex, ...texs }, { ...uniforms, u_pass: pass });
+        layer = out;
+      }
+      const m = await this.#mask(fx.masks, clip, local, lw, lh);
+      if (m) { const out = this.#target(lw, lh); this.#draw(MIX_FS, out, { u_a: orig.tex, u_b: layer.tex, u_m: m.tex }); layer = out; }
+    }
+    const cm = await this.#mask(clip.masks, clip, local, lw, lh);
+    if (cm) { const out = this.#target(lw, lh); this.#draw(ALPHA_FS, out, { u_src: layer.tex, u_m: cm.tex }); layer = out; }
+    // Composition
+    const tr = paramValues(clip.transform, local);
+    const dur = clipDuration(clip);
+    let trans = null, progress = 1;
+    if (o.trans !== undefined) { if (o.trans) { trans = o.trans.rec; progress = o.trans.progress; } }
+    else {
+      const tin = clip.transitions?.in, tout = clip.transitions?.out;
+      // Une entrée en fondu croisé se joue autour de la coupe (crossAt), pas au début du clip.
+      if (tin && local < tin.duration && !(tin.cross && prevNeighbor(project, clip))) { trans = tin; progress = local / tin.duration; }
+      else if (tout && local > dur - tout.duration && !nextCross(project, clip)) { trans = tout; progress = (dur - local) / tout.duration; }
+    }
+    const transDef = trans ? reg.transitions.get(trans.type) || (trans.cross ? DISSOLVE : null) : null;
+    const blendDef = clip.blend && clip.blend !== 'normal' ? reg.blends.get(clip.blend) : null;
+    const center = [RW / 2 + (Number(tr.x) || 0) * scale, RH / 2 - (Number(tr.y) || 0) * scale];
+    const out = this.#target(RW, RH);
+    this.#draw(this.compositeShader(blendDef, transDef), out, { u_layer: layer.tex, u_dst: acc.tex }, {
+      ...(transDef ? Compositor.paramUniformValues(transDef, { ...Object.fromEntries((transDef.params || []).map((p) => [p.key, p.default])), ...(trans.params || {}) }) : {}),
+      u_res: [RW, RH], u_layerSize: [lw, lh], u_center: center,
+      u_scale: Number(tr.scale ?? 1), u_rot: ((Number(tr.rotation) || 0) * Math.PI) / 180,
+      u_opacity: Number(tr.opacity ?? 1), u_progress: Math.min(1, Math.max(0, progress)),
+    });
+    // Géométrie du calque en pixels projet (poignées des modules sur l'aperçu).
+    if (!o.bypass) this.boxes.set(clip.id, { w: lw / scale, h: lh / scale, x: center[0] / scale, y: (RH - center[1]) / scale, scale: Number(tr.scale ?? 1), rotation: Number(tr.rotation) || 0, content: content() });
+    return out;
+  }
+
+  /** Accumulateur complet de la timeline à t (fond + plan). */
+  async #composite(project, t, plan, sources, bypass) {
+    const gl = this.gl, { RW, RH } = { RW: this.width, RH: this.height };
+    let acc = this.#target(RW, RH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, acc.fb);
+    gl.viewport(0, 0, RW, RH);
+    const bg = hexToVec3(project.settings.background);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    let k = 0;
+    for (const it of plan) {
+      if (it.clip) { const s = sources[k++]; if (s) acc = await this.#layer(it.clip, s, t, k - 1, acc, { project, bypass }); continue; }
+      const sa = sources[k++], sb = sources[k++];
+      if (sa) acc = await this.#layer(it.a, sa, t, k - 2, acc, { project, bypass, trans: null });
+      if (sb) acc = await this.#layer(it.b, sb, t, k - 1, acc, { project, bypass, trans: { rec: it.trans, progress: it.p } });
+    }
+    return acc;
+  }
+
+  /**
    * Rend la timeline à t (secondes) dans le canvas.
    * @param scale rendu / projet (1 = pleine résolution)
+   * @param opts { compare: { position } } : moitié gauche sans effets, moitié droite avec (aperçu seulement)
    */
-  async render(project, t, scale = 1) {
-    const { width: W, height: H, background } = project.settings;
+  render(project, t, scale = 1, opts = {}) {
+    // Un rendu à la fois : ils partagent cibles, canvas de générateurs et état GL, et attendent en cours de route.
+    const run = (this.queue || Promise.resolve()).then(() => this.#render(project, t, scale, opts));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async #render(project, t, scale, opts) {
+    const { width: W, height: H } = project.settings;
     this.scale = scale;
     const RW = Math.max(2, Math.round(W * scale)), RH = Math.max(2, Math.round(H * scale));
     this.resize(RW, RH);
-    const layers = this.layersAt(project, t);
-    const sources = await Promise.all(layers.map((c, i) => this.#source(c, t, project, i).catch((e) => { console.warn('[montage] source', e); return null; })));
-    const gl = this.gl, reg = this.env.registry;
+    const plan = this.plan(project, t);
+    const clips = plan.flatMap((it) => (it.clip ? [it.clip] : [it.a, it.b]));
+    const sources = await Promise.all(clips.map((c, i) => this.#source(c, t, project, i).catch((e) => { console.warn('[montage] source', e); return null; })));
+    this.boxes = new Map();
     try {
-      let acc = this.#target(RW, RH);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, acc.fb);
-      gl.viewport(0, 0, RW, RH);
-      const bg = hexToVec3(background);
-      gl.clearColor(bg[0], bg[1], bg[2], 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      for (let i = 0; i < layers.length; i++) {
-        const clip = layers[i], s = sources[i];
-        if (!s) continue;
-        // 1. Source → texture
-        let tex;
-        if (s.image) {
-          tex = this.imageTex.get(s.mediaId);
-          if (!tex) { tex = this.#newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.image); this.imageTex.set(s.mediaId, tex); }
-        } else {
-          tex = this.srcTex[i] ||= this.#newTex();
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.el);
-        }
-        // 2. Ajustement au cadre du projet (proportions conservées)
-        const fit = Math.min(RW / s.w, RH / s.h);
-        const lw = Math.max(1, Math.round(s.w * fit)), lh = Math.max(1, Math.round(s.h * fit));
-        let layer = this.#target(lw, lh);
-        this.#draw(FIT_FS, layer, { u_src: tex });
-        // 3. Effets empilés
-        const local = t - clip.start;
-        for (const fx of clip.effects) {
-          if (!fx.enabled) continue;
-          const def = reg.effects.get(fx.type);
-          if (!def) continue;
-          const values = paramValues(fx, local);
-          const uniforms = { ...Compositor.paramUniformValues(def, values), u_res: [lw, lh], u_time: local };
-          const texs = def.textures ? await this.defTextures(def, { clip, fx, values, time: local, width: lw, height: lh, project, scale }) : {};
-          const passes = Array.isArray(def.shader) ? def.shader.length : 1;
-          const orig = layer;
-          for (let pass = 0; pass < passes; pass++) {
-            const out = this.#target(lw, lh);
-            this.#draw(this.effectShader(def, pass), out, { u_src: layer.tex, u_orig: orig.tex, ...texs }, { ...uniforms, u_pass: pass });
-            layer = out;
-          }
-        }
-        // 4. Composition
-        const tr = paramValues(clip.transform, local);
-        const dur = clipDuration(clip);
-        let trans = null, progress = 1;
-        const tin = clip.transitions?.in, tout = clip.transitions?.out;
-        if (tin && local < tin.duration) { trans = tin; progress = local / tin.duration; }
-        else if (tout && local > dur - tout.duration) { trans = tout; progress = (dur - local) / tout.duration; }
-        const transDef = trans ? reg.transitions.get(trans.type) : null;
-        const blendDef = clip.blend && clip.blend !== 'normal' ? reg.blends.get(clip.blend) : null;
-        const out = this.#target(RW, RH);
-        this.#draw(this.compositeShader(blendDef, transDef), out, { u_layer: layer.tex, u_dst: acc.tex }, {
-          ...(transDef ? Compositor.paramUniformValues(transDef, { ...Object.fromEntries((transDef.params || []).map((p) => [p.key, p.default])), ...(trans.params || {}) }) : {}),
-          u_res: [RW, RH], u_layerSize: [lw, lh],
-          u_center: [RW / 2 + (Number(tr.x) || 0) * scale, RH / 2 - (Number(tr.y) || 0) * scale],
-          u_scale: Number(tr.scale ?? 1), u_rot: ((Number(tr.rotation) || 0) * Math.PI) / 180,
-          u_opacity: Number(tr.opacity ?? 1), u_progress: Math.min(1, Math.max(0, progress)),
-        });
-        acc = out;
-      }
-      this.#draw(COPY_FS, null, { u_src: acc.tex });
+      const acc = await this.#composite(project, t, plan, sources, false);
+      if (opts.compare) {
+        const before = await this.#composite(project, t, plan, sources, true);
+        this.#draw(SPLIT_FS, null, { u_a: before.tex, u_b: acc.tex }, { u_pos: clamp(Number(opts.compare.position ?? 0.5), 0, 1), u_res: [RW, RH] });
+      } else this.#draw(COPY_FS, null, { u_src: acc.tex });
       this.last = acc;
       this.#releaseAll(acc);
     } finally {

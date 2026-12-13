@@ -171,5 +171,19 @@ export default {
     });
     cmd('layout-reset', 'Réinitialiser la disposition', (ed) => ed.ui.resetLayout?.(), null, ['Affichage', 90]);
     cmd('help', 'Raccourcis clavier', (ed) => ed.ui.showShortcuts?.(), '?', ['Affichage', 95]);
+    cmd('compare', 'Comparer avant / après', (ed) => { ed.view.compare = ed.view.compare ? null : { position: 0.5 }; ed.emit('view', 'compare'); ed.player.requestRender(); }, null, ['Affichage', 80]);
+    // Masques de base (repère du calque, coordonnées 0 à 1 depuis le haut à gauche).
+    const shape = [
+      { key: 'cx', label: 'Centre X', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5 },
+      { key: 'cy', label: 'Centre Y', type: 'range', min: 0, max: 1, step: 0.001, default: 0.5 },
+      { key: 'w', label: 'Largeur', type: 'range', min: 0, max: 2, step: 0.001, default: 0.5 },
+      { key: 'h', label: 'Hauteur', type: 'range', min: 0, max: 2, step: 0.001, default: 0.5 },
+      { key: 'feather', label: 'Adoucissement', type: 'range', min: 0, max: 0.5, step: 0.001, default: 0 },
+    ];
+    const edge = 'float ve_edge(float e) { return u_feather <= 0.0 ? step(e, 0.0) : 1.0 - smoothstep(-u_feather, u_feather, e); }';
+    api.mask({ id: 'rect', name: 'Rectangle', params: shape, glsl: `${edge}
+float mask(vec2 uv) { vec2 d = abs(vec2(uv.x, 1.0 - uv.y) - vec2(u_cx, u_cy)) - vec2(u_w, u_h) * 0.5; return ve_edge(max(d.x, d.y)); }` });
+    api.mask({ id: 'ellipse', name: 'Ellipse', params: shape, glsl: `${edge}
+float mask(vec2 uv) { vec2 q = (vec2(uv.x, 1.0 - uv.y) - vec2(u_cx, u_cy)) / max(vec2(u_w, u_h) * 0.5, vec2(1e-4)); return ve_edge((length(q) - 1.0) * min(u_w, u_h) * 0.5); }` });
   },
 };

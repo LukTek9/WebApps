@@ -100,6 +100,53 @@ api.effect({ id: 'lut', name: 'LUT', params: [],
   shader: 'void main() { vec4 c = texture(u_src, v_uv); outColor = vec4(ve_lut3d(u_lut, c.rgb), c.a); }' });
 ```
 
+### Images voisines (flou de mouvement, débruitage temporel, ralenti par flux optique)
+
+`frames: [-1, 1]` sur un effet déclare `uniform sampler2D u_prev, u_next` (±2 → `u_prev2`, `u_next2`… jusqu'à ±8),
+`uniform float u_phase` et `u_frameDt`. Chaque voisine est la source du même clip à t ± k images du projet,
+ajustée au même cadre que `u_src`, **sans les effets** du clip, bornée au clip (au bord : première/dernière image).
+`frames: { offsets: [-1, 1], unit: 'source' }` : voisines en images **de la source** autour de l'image affichée, et
+`u_phase` (0 à 1) = position du temps média entre l'image courante et la suivante (ralenti fluide : interpoler
+`u_src` → `u_next` selon `u_phase`). Le tampon du décodeur est agrandi d'office pour la lecture continue.
+
+```js
+api.effect({ id: 'trainee', name: 'Flou temporel', params: [], frames: [-1, 1],
+  shader: 'void main() { outColor = (texture(u_prev, v_uv) + texture(u_src, v_uv) + texture(u_next, v_uv)) / 3.0; }' });
+```
+
+### Débordement dans les bandes noires
+
+`canvas: 'project'` sur un effet : avant lui, le calque (image ajustée) est placé au centre d'un calque à la taille
+du projet, transparent autour. L'effet (et les suivants) dessinent partout ; `uniform vec4 u_content` (déclaré pour
+cet effet) donne le rectangle de l'image en uv GL (x0, y0, x1, y1). La transformation du cœur s'applique ensuite au
+calque entier.
+
+### Masques (détourage, masque limité à un effet)
+
+`api.mask({ id, name, params, glsl: 'float mask(vec2 uv)', textures? })` : couverture 0 à 1 dans le repère du calque
+(uv GL, origine en bas à gauche ; `vec2(uv.x, 1.0 - uv.y)` pour partir du haut). Masques du cœur : `core.rect`,
+`core.ellipse` (cx, cy, w, h, feather, de 0 à 1 depuis le haut à gauche). Instances dans le projet, format animable :
+
+- `clip.masks = [{ id, type, enabled, mode?, invert?, params, keyframes }]` : multiplie l'alpha du calque après
+  les effets (détourage) ;
+- `fx.masks = [...]` (même format, sur un effet) : l'effet ne s'applique que dans le masque.
+
+`mode` : `add` (union, défaut), `subtract`, `intersect`, dans l'ordre de la liste. Un masque par image (IA) :
+`textures: { seg: { type: '2d', get: async ({ clip, time, width, height }) => ({ data, width, height }) } }` et
+`glsl: 'float mask(vec2 uv) { return texture(u_seg, uv).r; }'`.
+
+```js
+editor.mutate('Masque', (p) => { p.clips.find((c) => c.id === id).masks = [
+  { id: 'm1', type: 'core.ellipse', enabled: true, params: { cx: 0.5, cy: 0.4, w: 0.3, h: 0.5, feather: 0.05 }, keyframes: {} }]; });
+```
+
+### Fondu enchaîné entre deux clips voisins
+
+`clip.transitions.in = { type, duration, params, cross: true }` sur le clip B qui suit **sans trou** un clip A de la
+même piste : la transition est centrée sur la coupe (A prolongé de d/2 après sa fin avec les images au-delà de son
+point de sortie, ou figé ; B commencé d/2 avant). `under` = image avec A, `over` = B posé dessus : toutes les
+transitions existantes s'appliquent. Module de la transition absent : fondu simple. Sans voisin : entrée classique.
+
 Transition : `glsl` définit `vec4 transition(vec4 under, vec4 over, float p, vec2 uv)` (p : 0 → 1 à l'entrée,
 1 → 0 à la sortie). Fusion : `glsl` définit `vec3 blend(vec3 src, vec3 dst)`.
 

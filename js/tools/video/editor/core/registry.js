@@ -5,14 +5,20 @@
  * (`base-adjust` + `adjust` → `base-adjust.adjust`), ce qui évite toute collision entre modules.
  */
 
-const KINDS = ['effects', 'audioEffects', 'generators', 'transitions', 'blends', 'panels', 'commands', 'models'];
+const KINDS = ['effects', 'audioEffects', 'generators', 'transitions', 'blends', 'panels', 'commands', 'models', 'masks'];
 const ZONES = ['left', 'center', 'right', 'bottom'];
 const PARAM_TYPES = ['range', 'checkbox', 'color', 'select', 'text'];
 
 const NAME = /^[a-z][a-zA-Z0-9]*$/;
 
-/** Extensions d'un effet vidéo : textures (README, « Textures »). */
+/** Extensions d'un effet vidéo : textures, images voisines, débordement (README, « Extensions du moteur »). */
 function checkEffect(d, id) {
+  if (d.frames !== undefined) {
+    const ks = Array.isArray(d.frames) ? d.frames : d.frames?.offsets;
+    if (!Array.isArray(ks) || !ks.length || ks.some((k) => !Number.isInteger(k) || k === 0 || Math.abs(k) > 8)) throw new Error(`${id} : frames attend des décalages entiers non nuls (−8 à 8).`);
+    if (!Array.isArray(d.frames) && d.frames.unit && !['timeline', 'source'].includes(d.frames.unit)) throw new Error(`${id} : frames.unit = timeline ou source.`);
+  }
+  if (d.canvas !== undefined && !['layer', 'project'].includes(d.canvas)) throw new Error(`${id} : canvas = layer ou project.`);
   for (const [k, t] of Object.entries(d.textures || {})) {
     if (!NAME.test(k)) throw new Error(`${id} : nom de texture invalide « ${k} » (lettres et chiffres).`);
     if (!['2d', '3d'].includes(t?.type || '2d')) throw new Error(`${id} : texture « ${k} » de type inconnu (2d ou 3d).`);
@@ -35,6 +41,11 @@ export class Registry {
     this.schemas = new Map(); // moduleId → { version, defaults, migrate }
     this.modules = [];     // { id, name, version, error? }
     this.setups = [];      // fonctions (editor) => cleanup, appelées au montage de l'éditeur
+    this.clipDecorations = [];  // { id, render(clip, el, editor, track) → cleanup? } : timeline
+    this.timelineOverlays = []; // { id, mount(layer, ctx) → cleanup?, pointerdown?(e, hit, ctx) → true si consommé }
+    this.previewOverlays = [];  // { id, mount(layer, ctx) → cleanup? } : au-dessus de l'aperçu
+    this.audioWorklets = [];    // URL de modules AudioWorklet chargés avant tout mixage
+    this.listeners = new Set(); // (kind, id) → void : déclaration après le montage (LUT importée…)
   }
 
   /** API d'un module : toutes les déclarations passent par ici. */
@@ -47,6 +58,7 @@ export class Registry {
       checkParams(def.params, id);
       extra?.(def, id);
       this[kind].set(id, { ...def, id, module: moduleId });
+      this.changed(kind, id);
       return id;
     };
     return {
@@ -79,10 +91,26 @@ export class Registry {
       model: (def) => add('models', def, (d, id) => { if (!d.url || !(d.size > 0)) throw new Error(`${id} : url et size requis.`); }),
       /** Données projet du module (project.ext[moduleId]) : { version, defaults() , migrate?(data, fromVersion) }. */
       schema: (def) => { this.schemas.set(moduleId, def); },
+      /**
+       * Masque (clip.masks[] ou fx.masks[]) : { id, name, params, glsl: 'float mask(vec2 uv)', textures? } ;
+       * uv : repère GL du calque (origine en bas à gauche), 1 = visible.
+       */
+      mask: (def) => add('masks', def, (d, id) => { if (!d.glsl) throw new Error(`${id} : glsl manquant.`); checkEffect(d, id); }),
+      /** Décoration de clip dans la timeline : { id, render(clip, el, editor, track) → cleanup? } (à chaque rendu). */
+      clipDecoration: (def) => { this.clipDecorations.push({ ...def, id: full(def.id), module: moduleId }); },
+      /** Calque sur la timeline : { id, mount(layer, ctx) → cleanup?, pointerdown?(e, hit, ctx) → true si consommé }. */
+      timelineOverlay: (def) => { this.timelineOverlays.push({ ...def, id: full(def.id), module: moduleId }); },
+      /** Calque sur l'aperçu (poignées, points, coins) : { id, mount(layer, ctx) → cleanup? }. */
+      previewOverlay: (def) => { this.previewOverlays.push({ ...def, id: full(def.id), module: moduleId }); },
+      /** Module AudioWorklet (URL absolue) chargé dans chaque contexte audio avant le mixage. */
+      audioWorklet: (url) => { const u = String(url); if (!this.audioWorklets.includes(u)) this.audioWorklets.push(u); },
       /** Code lancé au montage de l'éditeur (écouteurs…) : (editor) => cleanup?. */
       onMount: (fn) => { this.setups.push(fn); },
     };
   }
+
+  /** Prévient les abonnés (éditeur → événement 'registry') d'une déclaration. */
+  changed(kind, id) { for (const fn of this.listeners) { try { fn(kind, id); } catch (err) { console.error('[montage] registre', err); } } }
 
   /** Charge un module ({ id, name, version, setup(api) }) ; une erreur n'empêche pas les autres de se charger. */
   install(mod) {
