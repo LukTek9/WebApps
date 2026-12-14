@@ -1,7 +1,7 @@
 /** worker.js — Calculs lourds du module « Mouvement » hors du fil principal (sans SharedArrayBuffer). */
 import * as A from './algos.js';
 
-const ALLOWED = new Set(['globalMotion', 'trackPoint', 'stepZoneTracker', 'denseFlow', 'interpolateFrame', 'temporalBlend', 'spatialDenoise', 'resizeRGBA', 'frameDifference', 'bestFeature']);
+const ALLOWED = new Set(['globalMotion', 'trackPoint', 'stepZoneTracker', 'denseFlow', 'projectFlow', 'interpolateFrame', 'temporalBlend', 'spatialDenoise', 'resizeRGBA', 'frameDifference', 'bestFeature']);
 
 self.onmessage = (e) => {
   const { id, fn, args } = e.data;

@@ -374,8 +374,38 @@ export function denseFlow(A, B, w, h, { levels = 4, iters = 4, win = 3 } = {}) {
  * Le flux est « projeté » à l'instant alpha ; là où A et B déformées divergent (occlusions), on revient au fondu.
  */
 export function interpolateFrame(A, B, w, h, flow, alpha) {
-  const { u, v, w: fw, h: fh } = flow;
+  const { w: fw, h: fh } = flow;
   const sx = fw / w, sy = fh / h;
+  const { u: fu, v: fv } = projectFlow(flow, alpha);
+  const out = new Uint8ClampedArray(w * h * 4);
+  const samp = (img, x, y, c) => {
+    x = clamp(x, 0, w - 1); y = clamp(y, 0, h - 1);
+    const x0 = x | 0, y0 = y | 0, x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1), ax = x - x0, ay = y - y0;
+    const p = (xx, yy) => img[(yy * w + xx) * 4 + c];
+    return (p(x0, y0) * (1 - ax) + p(x1, y0) * ax) * (1 - ay) + (p(x0, y1) * (1 - ax) + p(x1, y1) * ax) * ay;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const fx = clamp(x * sx, 0, fw - 1), fy = clamp(y * sy, 0, fh - 1);
+    const mu = bil(fu, fw, fh, fx, fy) / sx, mv = bil(fv, fw, fh, fx, fy) / sy;
+    const ax = x - alpha * mu, ay = y - alpha * mv, bx = x + (1 - alpha) * mu, by = y + (1 - alpha) * mv;
+    let err = 0;
+    const pa = [0, 0, 0], pb = [0, 0, 0];
+    for (let c = 0; c < 3; c++) { pa[c] = samp(A, ax, ay, c); pb[c] = samp(B, bx, by, c); err += Math.abs(pa[c] - pb[c]); }
+    const conf = 1 / (1 + (err / 3 / 28) ** 2);
+    const o = (y * w + x) * 4;
+    for (let c = 0; c < 3; c++) {
+      const warp = pa[c] * (1 - alpha) + pb[c] * alpha;
+      const fade = A[o + c] * (1 - alpha) + B[o + c] * alpha;
+      out[o + c] = fade + (warp - fade) * conf;
+    }
+    out[o + 3] = 255;
+  }
+  return out;
+}
+
+/** Flux A → B ramené à l'instant alpha : { u, v } sur la grille du flux (le ralenti en direct l'envoie au shader). */
+export function projectFlow(flow, alpha) {
+  const { u, v, w: fw, h: fh } = flow;
   // Flux au temps alpha par projection avant (la plus grande amplitude gagne), puis comblement des trous.
   const fu = new Float32Array(fw * fh), fv = new Float32Array(fw * fh), set = new Uint8Array(fw * fh), mag = new Float32Array(fw * fh);
   for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
@@ -401,30 +431,7 @@ export function interpolateFrame(A, B, w, h, flow, alpha) {
     if (!holes) break;
   }
   for (let k = 0; k < fu.length; k++) if (!set[k]) { fu[k] = u[k]; fv[k] = v[k]; }
-  const out = new Uint8ClampedArray(w * h * 4);
-  const samp = (img, x, y, c) => {
-    x = clamp(x, 0, w - 1); y = clamp(y, 0, h - 1);
-    const x0 = x | 0, y0 = y | 0, x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1), ax = x - x0, ay = y - y0;
-    const p = (xx, yy) => img[(yy * w + xx) * 4 + c];
-    return (p(x0, y0) * (1 - ax) + p(x1, y0) * ax) * (1 - ay) + (p(x0, y1) * (1 - ax) + p(x1, y1) * ax) * ay;
-  };
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const fx = clamp(x * sx, 0, fw - 1), fy = clamp(y * sy, 0, fh - 1);
-    const mu = bil(fu, fw, fh, fx, fy) / sx, mv = bil(fv, fw, fh, fx, fy) / sy;
-    const ax = x - alpha * mu, ay = y - alpha * mv, bx = x + (1 - alpha) * mu, by = y + (1 - alpha) * mv;
-    let err = 0;
-    const pa = [0, 0, 0], pb = [0, 0, 0];
-    for (let c = 0; c < 3; c++) { pa[c] = samp(A, ax, ay, c); pb[c] = samp(B, bx, by, c); err += Math.abs(pa[c] - pb[c]); }
-    const conf = 1 / (1 + (err / 3 / 28) ** 2);
-    const o = (y * w + x) * 4;
-    for (let c = 0; c < 3; c++) {
-      const warp = pa[c] * (1 - alpha) + pb[c] * alpha;
-      const fade = A[o + c] * (1 - alpha) + B[o + c] * alpha;
-      out[o + c] = fade + (warp - fade) * conf;
-    }
-    out[o + 3] = 255;
-  }
-  return out;
+  return { u: fu, v: fv };
 }
 
 /* ============================ Réduction de bruit temporelle ============================ */

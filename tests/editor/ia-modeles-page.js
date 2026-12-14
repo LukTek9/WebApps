@@ -276,8 +276,10 @@ export async function real(assets) {
 
     ed.select([vclip.id]);
     await feat.isolateSubject(ed, rt, { step: 1 });
-    const fx = ed.project.clips.find((c) => c.id === vclip.id).effects.find((f) => f.type === 'ia.subject');
-    ok('détourage sur la vidéo : ellipse animée centrée sur la personne', !!fx && fx.keyframes.cx.every((k) => k.v > 0.3 && k.v < 0.7) && fx.keyframes.cx.at(-1).v > fx.keyframes.cx[0].v, `cx ${fx?.keyframes.cx[0].v} → ${fx?.keyframes.cx.at(-1).v}`);
+    const seg = ed.project.clips.find((c) => c.id === vclip.id).ext.ia?.seg;
+    const { segAt } = await import(`${ED}modules/ia/masks.js`);
+    const centre = seg ? await segAt(seg.id, 0, 0.5, 0.4) : null, coin = seg ? await segAt(seg.id, 0, 0.03, 0.03) : null;
+    ok('détourage sur la vidéo : vrai masque par image, personne pleine, coin vide', seg?.n > 2 && centre > 0.5 && coin < 0.2, `${seg?.n} masques ${seg?.w}×${seg?.h}, centre ${centre?.toFixed(2)}, coin ${coin?.toFixed(2)}`);
 
     ed.select([vclip.id]);
     await feat.smartCrop(ed, rt, { step: 1 });

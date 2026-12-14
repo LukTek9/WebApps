@@ -6,15 +6,29 @@
  * Données projet : project.ext.mouvement = { motion: cache des analyses, tracks: suivis, shots: coupes par média }.
  */
 import { uid } from '../../core/util.js';
-import { splitClip, paramValues, clipDuration } from '../../core/project.js';
+import { splitClip, paramValues, clipDuration, clearRange, clipEnd } from '../../core/project.js';
 import * as A from './algos.js';
 import { registerEffects, ASPECTS } from './effects.js';
 import { MOD, compute, runTask, cancelTask, videoClip, sourceOf, workSize, readFrames, localTime, motionAnalysis, cacheMotion, motionObjects } from './analysis.js';
 import { bakeSlowMotion, bakeDenoise, bakeUpscale } from './bake.js';
-import { mountPanel } from './ui.js';
+import { bindEditor } from './live.js';
+import { mountPanel, mountOverlay } from './ui.js';
 
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 const FX = (id) => `${MOD}.${id}`;
+
+/**
+ * Effets qui lisent la source brute (pixels d'origine, images voisines « sans les effets ») : en tête de liste et dans
+ * cet ordre, sinon ils ne correspondraient plus à l'image reçue des effets précédents.
+ */
+const LEAD = ['echelle', 'ralenti', 'debruitage-temporel'].map(FX);
+/** Index d'insertion d'un effet après les effets de tête qui le précèdent (après tous pour un effet ordinaire). */
+function leadAt(c, type) {
+  const rank = LEAD.includes(type) ? LEAD.indexOf(type) : LEAD.length;
+  let i = 0;
+  while (i < c.effects.length && LEAD.includes(c.effects[i].type) && LEAD.indexOf(c.effects[i].type) < rank) i++;
+  return i;
+}
 
 /** Ajoute (ou remplace) un effet du module sur un clip ; `at` : 'start' | 'end' | index. */
 function upsertEffect(c, type, params, keyframes = {}, at = 'end') {
@@ -47,7 +61,7 @@ async function stabilize(editor, { clipId, smooth = 0.6, mode = 'rotation', crop
         rot: keysOf(c, an.k0, an.fps, plan.map((f) => f.rot), 0.005),
         zoom: keysOf(c, an.k0, an.fps, plan.map((f) => f.zoom), 0.0005),
       };
-      const after = c.effects.findIndex((f) => f.type === FX('obturateur')) + 1;
+      const after = Math.max(leadAt(c), c.effects.findIndex((f) => f.type === FX('obturateur')) + 1);
       upsertEffect(c, FX('stabilisation'), { dx: 0, dy: 0, rot: 0, zoom: plan[0]?.zoom ?? 1 }, kf, after);
       c.ext[MOD] = { ...(c.ext[MOD] || {}), stab: { smooth, mode, crop } };
     });
@@ -66,7 +80,7 @@ async function rollingShutter(editor, { clipId, readout = 0.6 } = {}) {
     editor.mutate('Corriger le rolling shutter', (p) => {
       cacheMotion(p, an);
       const c = p.clips.find((x) => x.id === clip.id);
-      upsertEffect(c, FX('obturateur'), { vx: 0, vy: 0, readout }, { vx: keysOf(c, an.k0, an.fps, vx, 0.01), vy: keysOf(c, an.k0, an.fps, vy, 0.01) }, 'start');
+      upsertEffect(c, FX('obturateur'), { vx: 0, vy: 0, readout }, { vx: keysOf(c, an.k0, an.fps, vx, 0.01), vy: keysOf(c, an.k0, an.fps, vy, 0.01) }, leadAt(c));
     });
   });
 }
@@ -185,6 +199,36 @@ async function detectShots(editor, { clipId, sensitivity = 0.5, split = true } =
   });
 }
 
+/* ---------- Restauration en direct (aperçu et export) ; `bake: true` : recalcul en fichier comme avant ---------- */
+
+/** Ralenti fluide : vitesse du clip ÷ factor + effet « Ralenti fluide » (images intermédiaires par flux optique). */
+function slowMotion(editor, { clipId, factor = 2 } = {}) {
+  const clip = videoClip(editor, clipId);
+  editor.mutate('Ralenti fluide', (p) => {
+    const c = p.clips.find((x) => x.id === clip.id);
+    c.speed /= Math.max(1, factor);
+    c.link = null; // le son lié n'est pas ralenti : on le délie
+    clearRange(p, c.trackId, c.start, clipEnd(c), new Set([c.id]));
+    upsertEffect(c, FX('ralenti'), {}, {}, leadAt(c, FX('ralenti')));
+  });
+}
+
+function liveDenoise(editor, { clipId, strength = 0.6 } = {}) {
+  const clip = videoClip(editor, clipId);
+  editor.mutate('Réduction du bruit temporelle', (p) => {
+    const c = p.clips.find((x) => x.id === clip.id);
+    upsertEffect(c, FX('debruitage-temporel'), { strength, range: '2', search: 2 }, {}, leadAt(c, FX('debruitage-temporel')));
+  });
+}
+
+function liveUpscale(editor, { clipId, kernel = 'lanczos' } = {}) {
+  const clip = videoClip(editor, clipId);
+  editor.mutate('Mise à l’échelle', (p) => {
+    const c = p.clips.find((x) => x.id === clip.id);
+    upsertEffect(c, FX('echelle'), { kernel }, {}, leadAt(c, FX('echelle')));
+  });
+}
+
 /* ---------- Recadrage intelligent ---------- */
 
 function reframe(editor, { clipId, aspect = '9:16', trackId = null, adaptProject = true, smooth = 0.5, zoom = 1 } = {}) {
@@ -228,7 +272,9 @@ export default {
     registerEffects(api);
     api.schema({ version: 1, defaults: () => ({ motion: {}, tracks: [], shots: {} }) });
 
-    const bake = (label, fn) => (editor, args = {}) => {
+    // En direct par défaut ; { bake: true } recalcule un fichier (export lourd, ou machine qui ne suit pas en lecture).
+    const bake = (label, fn, live) => (editor, args = {}) => {
+      if (!args.bake) return live(editor, args);
       const clip = videoClip(editor, args.clipId);
       return runTask(editor, label, (task) => fn(editor, clip, task, args));
     };
@@ -238,9 +284,9 @@ export default {
       ['stabiliser', 'Stabiliser le clip', stabilize],
       ['obturateur', 'Corriger le rolling shutter', rollingShutter],
       ['plans', 'Repérer et découper les plans', detectShots],
-      ['ralenti', 'Ralenti fluide (flux optique)', bake('Ralenti fluide', bakeSlowMotion)],
-      ['debruitage-temporel', 'Réduction du bruit temporelle', bake('Réduction du bruit', bakeDenoise)],
-      ['echelle', 'Mise à l’échelle de qualité', bake('Mise à l’échelle', bakeUpscale)],
+      ['ralenti', 'Ralenti fluide (flux optique)', bake('Ralenti fluide', bakeSlowMotion, slowMotion)],
+      ['debruitage-temporel', 'Réduction du bruit temporelle', bake('Réduction du bruit', bakeDenoise, liveDenoise)],
+      ['echelle', 'Mise à l’échelle de qualité', bake('Mise à l’échelle', bakeUpscale, liveUpscale)],
       ['recadrer', 'Recadrage intelligent', reframe],
     ];
     for (const [id, label, run] of commands) api.command({ id, label, run });
@@ -251,11 +297,13 @@ export default {
     api.menu({ menu: 'Mouvement', label: 'Annuler l’analyse en cours', command: 'annuler', order: 90 });
 
     api.panel({ id: 'panel', title: 'Mouvement', icon: 'move', zone: 'right', order: 60, mount: mountPanel });
+    api.previewOverlay({ id: 'point', mount: mountOverlay });
 
-    api.onMount(() => {
+    api.onMount((editor) => {
+      const unbind = bindEditor(editor);
       const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./style.css', import.meta.url) });
       document.head.append(link);
-      return () => link.remove();
+      return () => { link.remove(); unbind(); };
     });
   },
 };

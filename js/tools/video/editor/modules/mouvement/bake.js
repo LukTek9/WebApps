@@ -4,21 +4,16 @@
  * nouveau média, puis remplace la source du clip. Visible tel quel dans l'aperçu et l'export.
  */
 import { Mp4Muxer } from '../../export/mux-mp4.js';
+import { pickAvc } from '../../export/codecs.js';
 import { clearRange, clipEnd } from '../../core/project.js';
 import { compute, sourceOf, workSize, MOD } from './analysis.js';
 import * as A from './algos.js';
 
-/** Niveaux H.264 : [idc, macroblocs max par image, macroblocs max par seconde]. */
-const LEVELS = [[0x1f, 3600, 108000], [0x28, 8192, 245760], [0x33, 36864, 983040], [0x34, 36864, 2073600], [0x3c, 139264, 4177920]];
-
 async function encoderConfig(w, h, fps) {
-  const mb = Math.ceil(w / 16) * Math.ceil(h / 16);
-  const levels = LEVELS.filter(([, f, s]) => mb <= f && mb * fps <= s).map(([l]) => l.toString(16));
-  for (const codec of ['6400', '4d00', '42e0'].flatMap((p) => levels.map((l) => `avc1.${p}${l}`))) {
-    const cfg = { codec, width: w, height: h, bitrate: Math.round(w * h * fps * 0.15), framerate: fps, avc: { format: 'avc' } };
-    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch { /* suivant */ }
-  }
-  throw new Error(`Encodage H.264 ${w}×${h} non pris en charge par ce navigateur.`);
+  // Fichier intermédiaire réencodé à l'export : débit double du défaut (0,3 bit par pixel) pour ne pas perdre de détail.
+  const cfg = await pickAvc(w, h, fps, { bitrate: Math.round(w * h * fps * 0.3) });
+  if (!cfg) throw new Error(`Encodage H.264 ${w}×${h} non pris en charge par ce navigateur.`);
+  return cfg;
 }
 
 /** Encode N images (render(i) → RGBA w×h) en MP4 : File. */
