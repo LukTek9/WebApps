@@ -39,7 +39,7 @@ export function mountMedia(el, ed) {
   };
   const paint = (n, st) => {
     const pct = Math.floor(st.progress * 100);
-    const eta = st.state === 'running' ? st.msg.split(' · ').slice(1).join(' · ') : '';
+    const eta = st.state === 'running' ? st.msg.split(' · ').slice(1).join(' · ').replace(/^environ /, '') : ''; // « 10 min restantes » : tient dans un panneau étroit
     n.line.textContent = [CONV[st.state][0], st.state === 'running' ? `${pct} %` : '', eta].filter(Boolean).join(' · ');
     n.line.title = st.msg;
     n.bar.value = st.progress;
@@ -56,7 +56,7 @@ export function mountMedia(el, ed) {
     const n = { line, bar, state: st.state, step: -1 };
     conv.set(m.id, n);
     paint(n, st);
-    return [line, h('div', { class: 've-media__conv' }, bar, btn)];
+    return h('div', { class: 've-media__conv' }, line, bar, btn);
   };
 
   const render = () => {
@@ -69,7 +69,7 @@ export function mountMedia(el, ed) {
       const missing = ed.missing.has(m.id);
       const used = ed.project.clips.filter((c) => c.mediaId === m.id).length;
       const thumb = entry?.thumb ? h('img', { src: entry.thumb, alt: '' }) : h('span', { class: 've-media__ph' }, icon(m.type === 'audio' ? 'audio-lines' : m.type === 'image' ? 'image' : 'film'));
-      const meta = [m.type === 'image' ? 'Image' : shortTime(m.duration), m.width ? `${m.width}×${m.height}` : '', entry?.hevc ? 'copie légère' : '', fmtBytes(m.size || 0)].filter(Boolean).join(' · ');
+      const meta = [m.type === 'image' ? 'Image' : shortTime(m.duration), m.width ? `${m.width}×${m.height}` : '', entry?.hevc && entry.video ? 'copie légère' : '', fmtBytes(m.size || 0)].filter(Boolean).join(' · ');
       const add = h('button', { type: 'button', class: 've-icon-btn', dataset: { focus: `${m.id}:add` }, 'aria-label': `Ajouter « ${m.name} » à la timeline`, title: 'Ajouter à la tête de lecture' }, icon('plus'));
       add.addEventListener('click', () => ed.addMediaToTimeline(m.id));
       add.disabled = missing;
@@ -84,15 +84,15 @@ export function mountMedia(el, ed) {
         const [file] = await pickFiles(false);
         if (file) await ed.relink(m.id, file).catch((err) => ed.ui.toast(`${file.name} : ${err.message}`, 'error'));
       });
-      // Copie légère pas encore prête : état de la conversion à la place des infos (clip posable, sans image).
+      // Copie légère pas encore prête : état de la conversion sous la ligne, sur toute sa largeur (clip posable, sans image).
       const st = !missing && entry?.hevc && !entry.video
         ? ed.conversions.get(m.id) || { name: m.name, state: 'queued', progress: 0, msg: '', cancel: () => ed.conversions.get(m.id)?.cancel() }
         : null;
-      const info = st ? convRow(m, st) : [h('small', entry?.hevc ? { title: 'H.265 : montage sur une copie légère, export depuis l’original' } : {}, missing ? 'Fichier manquant' : meta)];
       const li = h('li', { class: `ve-media__item${missing ? ' is-missing' : ''}${st ? ' is-converting' : ''}`, draggable: missing ? 'false' : 'true', dataset: { media: m.id } },
         h('div', { class: 've-media__thumb' }, thumb),
-        h('div', { class: 've-media__info' }, h('strong', { title: m.name }, m.name), ...info, relink),
-        h('div', { class: 've-media__actions' }, add, del));
+        h('div', { class: 've-media__info' }, h('strong', { title: m.name }, m.name), h('small', entry?.video && entry.hevc ? { title: 'H.265 : montage sur une copie légère, export depuis l’original' } : {}, missing ? 'Fichier manquant' : meta), relink),
+        h('div', { class: 've-media__actions' }, add, del),
+        st ? convRow(m, st) : null);
       li.addEventListener('dragstart', (e) => { e.dataTransfer.setData(MEDIA_MIME, m.id); e.dataTransfer.effectAllowed = 'copy'; });
       return li;
     }));

@@ -98,7 +98,7 @@ export async function background() {
     const h0 = item(a).offsetHeight;
     const li = item(a), bar = li.querySelector('progress'), btn = convBtn(a);
     ok('bibliothèque : « En cours de conversion », %, temps restant, barre et Annuler accessibles',
-      li.classList.contains('is-converting') && /^En cours de conversion · \d+ %( · environ .+ restantes)?$/.test(line(a)) && bar?.value > 0 && btn?.textContent === 'Annuler' && /Annuler la conversion de « VID_A\.mp4 »/.test(btn.getAttribute('aria-label'))
+      li.classList.contains('is-converting') && /^En cours de conversion · \d+ %( · .+ restantes)?$/.test(line(a)) && bar?.value > 0 && btn?.textContent === 'Annuler' && /Annuler la conversion de « VID_A\.mp4 »/.test(btn.getAttribute('aria-label'))
       && document.querySelector('.ve-media .ve-sr[aria-live="polite"]'), `« ${line(a)} », barre ${bar?.value?.toFixed(2)}`);
 
     // 3. L'interface reste libre : piste ajoutée, clip posé (bouton +), aperçu rendu.
