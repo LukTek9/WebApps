@@ -23,6 +23,7 @@ const peak = (buf, t0 = 0, t1 = 1e9) => { let m = 0; for (let c = 0; c < buf.num
 const gz = (buf, f, t0, t1) => { const d = buf.getChannelData(0); let re = 0, im = 0; const a = Math.floor(t0 * SR), b = Math.floor(t1 * SR); for (let i = a; i < b; i++) { const p = (2 * Math.PI * f * i) / SR; re += d[i] * Math.cos(p); im += d[i] * Math.sin(p); } return (2 * Math.hypot(re, im)) / (b - a); };
 /** Goertzel moyenné sur des fenêtres de 10 ms (signaux à phase non continue : pitch par grains). */
 const gzs = (buf, f, t0, t1) => { let s = 0, n = 0; for (let a = t0; a + 0.01 <= t1; a += 0.01, n++) s += gz(buf, f, a, a + 0.01); return s / n; };
+const dB2 = (x) => 10 ** (x / 20);
 const db = (x) => 20 * Math.log10(Math.max(x, 1e-9));
 
 export async function run1() {
@@ -40,14 +41,14 @@ export async function run1() {
     const render = (to) => renderMix(ed.project, ed.pool, ed.registry, 0, to ?? Math.max(0.2, ed.duration));
     const addFx = (c, type, params = {}) => { sel(c); ed.exec('core.apply-effect', { kind: 'audioEffect', type }); ed.mutate('réglage', (p) => Object.assign(p.clips.find((x) => x.id === c.id).audioEffects.find((f) => f.type === type).params, params)); };
 
-    const ids = ['strip', 'gain', 'eq', 'compressor', 'limiter', 'gate', 'deesser', 'reverb', 'delay', 'chorus', 'flanger', 'distortion', 'pitch', 'denoise'];
-    ok('14 effets audio enregistrés', ids.every((i) => ed.registry.audioEffects.has(`audio.${i}`)));
+    const ids = ['gain', 'eq', 'compressor', 'limiter', 'gate', 'deesser', 'reverb', 'delay', 'chorus', 'flanger', 'distortion', 'pitch', 'denoise'];
+    ok('13 effets audio enregistrés, voie de mixage retirée', !ed.registry.audioEffects.has('audio.strip') && ids.every((i) => ed.registry.audioEffects.has(`audio.${i}`)));
     ok('panneau Audio présent', ed.registry.panels.has('audio.panel') && !!document.querySelector('.audio-mx'));
 
     /* --- Chaque effet : s'applique, annuler / refaire, sauvegarde (sérialisation) --- */
     await reset();
     const base = await mk(wav(1, sine(440, 0.3), 'base.wav'));
-    for (const id of ids.filter((i) => i !== 'strip')) {
+    for (const id of ids) {
       sel(base); ed.exec('core.apply-effect', { kind: 'audioEffect', type: `audio.${id}` });
       const n1 = cur(base).audioEffects.length;
       ed.exec('core.undo'); const n0 = cur(base).audioEffects.length;
@@ -209,38 +210,105 @@ export async function run1() {
     ed.exec('core.undo');
     ok('synchronisation annulée', cur(c).start === 0);
 
-    /* --- Table de mixage --- */
+    /* --- Table de mixage : mixage par piste du moteur --- */
     await reset();
     c = await mk(wav(1, sine(440, 0.4), 'mixA.wav'), 0, 0); const cb = await mk(wav(1, sine(440, 0.4), 'mixB.wav'), 0, 1);
     const ref = rms(await render(), 0.2, 0.8);
-    const mixer = (sel1) => document.querySelector(`.audio-strip[data-track="${track(0).id}"] ${sel1}`);
+    const strip = (id, sel1) => document.querySelector(`.audio-strip[data-track="${id}"] ${sel1}`);
     const setRange = (input, v) => { input.value = v; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); };
-    setRange(mixer('.audio-strip__fader'), -6);
-    ok('mixage : fader piste A1 −6 dB (panneau) → effet voie sur les clips', cur(c).audioEffects.some((f) => f.type === 'audio.strip' && f.params.gain === -6) && cur(cb).audioEffects.some((f) => f.type === 'audio.strip'));
+    setRange(strip(track(0).id, '.audio-strip__fader'), -6);
+    ok('mixage : fader A1 −6 dB → volume de la piste (aucun effet copié sur les clips)', Math.abs(track(0).mix.params.volume - 0.501) < 0.001 && !cur(c).audioEffects.length && !cur(cb).audioEffects.length);
     const m1 = rms(await render(), 0.2, 0.8);
     ok('mixage : rendu A1 −6 dB (A2 inchangée)', Math.abs(m1 / ref - (1 + 0.501) / 2) < 0.03, `${(m1 / ref).toFixed(3)}`);
+    const late = await mk(wav(1, sine(440, 0.4), 'mixC.wav'), 1.5, 0);
+    const lr = await render(2.6);
+    ok('mixage : clip ajouté après sur A1 mixé à −6 dB sans autre action', !cur(late).audioEffects.length && Math.abs(rms(lr, 1.7, 2.3) / (ref / 2) - 0.501) < 0.02, `${(rms(lr, 1.7, 2.3) / (ref / 2)).toFixed(3)}`);
+    while (ed.history.canUndo && ed.history.undoLabel !== `Fader ${track(0).name}`) ed.exec('core.undo');
     ed.exec('core.undo');
-    ok('mixage : fader annulé', Math.abs(rms(await render(), 0.2, 0.8) / ref - 1) < 0.01);
+    ok('mixage : fader annulé', Math.abs(rms(await render(), 0.2, 0.8) / ref - 1) < 0.01 && strip(track(0).id, '.audio-strip__fader').value === '0');
     ed.exec('core.redo');
-    const solo = mixer('.audio-btn[title="Solo"]'); solo.click();
-    const so = rms(await render(), 0.2, 0.8);
-    ok('mixage : solo A1 → A2 silencieuse', Math.abs(so / ref - 0.5 * 0.501) < 0.03, `${(so / ref).toFixed(3)}`);
-    document.querySelector(`.audio-strip[data-track="${track(0).id}"] .audio-btn[title="Solo"]`).click();
-    document.querySelector(`.audio-strip[data-track="${track(1).id}"] .audio-btn[title="Muet"]`).click();
-    ok('mixage : muet A2', Math.abs(rms(await render(), 0.2, 0.8) / ref - 0.5 * 0.501) < 0.03);
-    document.querySelector(`.audio-strip[data-track="${track(1).id}"] .audio-btn[title="Muet"]`).click();
-    setRange(document.querySelector(`.audio-strip[data-track="${track(1).id}"] input[aria-label^="Panoramique"]`), -1);
+    strip(track(0).id, '.audio-btn[title^="Solo"]').click();
+    ok('mixage : solo A1 → A2 silencieuse', track(0).solo === true && Math.abs(rms(await render(), 0.2, 0.8) / ref - 0.5 * 0.501) < 0.03);
+    strip(track(0).id, '.audio-btn[title^="Solo"]').click();
+    strip(track(1).id, '.audio-btn[title^="Muet"]').click();
+    ok('mixage : muet A2 (même état que le bouton de la timeline)', track(1).muted === true && Math.abs(rms(await render(), 0.2, 0.8) / ref - 0.5 * 0.501) < 0.03);
+    strip(track(1).id, '.audio-btn[title^="Muet"]').click();
+    setRange(strip(track(1).id, 'input[aria-label^="Panoramique"]'), -1);
     const pn = await render();
     ok('mixage : pan A2 tout à gauche (canal droit réduit)', rms(pn, 0.2, 0.8, 1) < rms(pn, 0.2, 0.8, 0) * 0.8);
-    setRange(document.querySelector(`.audio-strip[data-track="${track(0).id}"] select`), 1); // bus 1
-    setRange(document.querySelector('.audio-strip[data-bus="1"] .audio-strip__fader'), -60);
+    setRange(strip(track(0).id, 'select'), 'bus1');
+    setRange(document.querySelector('.audio-strip[data-bus="bus1"] .audio-strip__fader'), -60);
     const bs = await render();
-    ok('mixage : sous-groupe Bus 1 coupé → A1 muette', Math.abs(rms(bs, 0.2, 0.8, 0) / rms(pn, 0.2, 0.8, 0) - 0.8 / (0.8 + 0.2005)) < 0.03 && // gauche : A2 (L+R = 0,8) reste, A1 (0,2) disparaît
-       ed.project.ext.audio.tracks[track(0).id].bus === 1);
-    setRange(document.querySelector('.audio-strip[data-bus="1"] .audio-strip__fader'), 0);
+    ok('mixage : sous-groupe Bus 1 coupé → A1 muette', track(0).bus === 'bus1' && ed.project.mix.buses.some((b) => b.id === 'bus1') && rms(bs, 0.2, 0.8, 1) < 1e-4 && Math.abs(rms(bs, 0.2, 0.8, 0) / rms(pn, 0.2, 0.8, 0) - 0.8 / (0.8 + 0.2005)) < 0.03, `${rms(bs, 0.2, 0.8, 1).toExponential(1)}`);
+    setRange(document.querySelector('.audio-strip[data-bus="bus1"] .audio-strip__fader'), 0);
     setRange(document.querySelector('.audio-strip[data-master] .audio-strip__fader'), -6);
     const ms = await render();
     ok('mixage : master −6 dB', Math.abs(rms(ms, 0.2, 0.8, 0) / rms(pn, 0.2, 0.8, 0) - 0.501) < 0.05, `${(rms(ms, 0.2, 0.8, 0) / rms(pn, 0.2, 0.8, 0)).toFixed(3)}`);
+
+    /* --- Limiteur master (panneau → project.mix.limiter) --- */
+    await reset();
+    await mk(wav(1.5, sine(1000, 0.9), 'limA.wav'), 0, 0); await mk(wav(1.5, sine(1000, 0.9), 'limB.wav'), 0, 1);
+    const lim0 = peak(await render(), 0.3, 1.4);
+    document.querySelector('#audio-lim').click();
+    setRange(document.querySelector('.audio-strip[data-master] input[aria-label="Plafond du limiteur"]'), -6);
+    const lim1 = peak(await render(), 0.3, 1.4);
+    // Limiteur du moteur = compresseur ratio 20 : 11 dB au-dessus du plafond → ≈ +0,55 dB de dépassement.
+    ok('limiteur master : somme à 1,8 (+5 dBFS) ramenée à ≈ −6 dBFS (< −5 dBFS)', lim0 > 1.7 && ed.project.mix.limiter.enabled && ed.project.mix.limiter.threshold === -6 && lim1 < dB2(-5) && lim1 > 0.4, `${lim0.toFixed(2)} → ${lim1.toFixed(3)}`);
+
+    /* --- Vumètres par piste (lecture en direct) --- */
+    await reset();
+    await mk(wav(3, sine(440, 0.5), 'vu.wav'), 0, 0);
+    document.querySelector('.vd-zone--bottom [data-tab="audio.panel"]')?.click();
+    ed.seek(0); ed.exec('core.play'); await sleep(600);
+    const engineMeters = !!ed.audio.meter(track(0).id) && !!ed.audio.meter('master') && !ed.audio.meter(track(1).id);
+    // Navigateur headless sans sortie son : l'horloge du contexte reste à 0, les analyseurs du moteur sont vides.
+    // On remplace leur contenu par un sinus connu (crête 0,5 sur A1 et master) pour vérifier le branchement du panneau.
+    const realMeter = ed.audio.meter.bind(ed.audio);
+    ed.audio.meter = (id) => { const an = realMeter(id); return an && { fftSize: 2048, getFloatTimeDomainData: (d) => { for (let i = 0; i < d.length; i++) d[i] = 0.5 * Math.sin(i / 7); } }; };
+    await sleep(400);
+    const vuOf = (q) => Number(document.querySelector(`${q} .audio-vu`)?.dataset.peak);
+    const vA1 = vuOf(`.audio-strip[data-track="${track(0).id}"]`), vA2 = vuOf(`.audio-strip[data-track="${track(1).id}"]`), vM = vuOf('.audio-strip[data-master]');
+    delete ed.audio.meter;
+    ed.exec('core.play'); await sleep(200);
+    ok('vumètres : analyseurs du moteur par piste (A1, master ; pas A2 vide) → panneau A1 et master ≈ −6 dB, A2 −∞', engineMeters && Math.abs(vA1 + 6) < 0.5 && vA2 <= -59 && Math.abs(vM + 6) < 0.5, `A1 ${vA1} A2 ${vA2} master ${vM}`);
+
+    /* --- Automation des effets (images clés) --- */
+    await reset();
+    c = await mk(wav(2, sine(440, 0.4), 'auto.wav'));
+    addFx(c, 'audio.gain', { gain: 0 });
+    ed.mutate('images clés', (p) => { p.clips[0].audioEffects[0].keyframes.gain = [{ t: 0, v: -20 }, { t: 1, v: -20 }, { t: 1.001, v: 0 }]; });
+    const au = await render();
+    ok('automation : gain −20 dB puis 0 dB (images clés)', Math.abs(db(rms(au, 1.2, 1.8)) - db(rms(au, 0.2, 0.8)) - 20) < 0.3, `${(db(rms(au, 1.2, 1.8)) - db(rms(au, 0.2, 0.8))).toFixed(2)} dB`);
+    await reset();
+    c = await mk(wav(2, sine(500, 0.005), 'autogate.wav'));
+    addFx(c, 'audio.gate', { threshold: -30, floor: -60 });
+    ed.mutate('images clés', (p) => { p.clips[0].audioEffects[0].keyframes.floor = [{ t: 0, v: -60 }, { t: 0.99, v: -60 }, { t: 1.01, v: 0 }]; });
+    const ag = await render();
+    ok('automation dans un AudioWorklet : atténuation de la porte −60 → 0 dB', db(rms(ag, 0.3, 0.9)) < db(0.005 / Math.SQRT2) - 30 && Math.abs(db(rms(ag, 1.3, 1.9)) - db(0.005 / Math.SQRT2)) < 1, `${db(rms(ag, 0.3, 0.9)).toFixed(1)} / ${db(rms(ag, 1.3, 1.9)).toFixed(1)} dB`);
+
+    /* --- Latence déclarée compensée (réduction de bruit : 1023 échantillons, hauteur : 30 ms) --- */
+    const onset = (b) => { const d = b.getChannelData(0); for (let i = 0; i < d.length; i++) if (Math.abs(d[i]) > 0.05) return i / SR; return -1; };
+    // Hauteur à 0 demi-ton par images clés : worklet actif, retard fixe W/2 = 30 ms (mesurable).
+    for (const [fx, params, kf] of [['denoise', { reduction: 3, sensitivity: 0.5 }], ['pitch', { semitones: 0.001 }, { semitones: [{ t: 0, v: 0 }, { t: 1, v: 0 }] }]]) {
+      await reset();
+      c = await mk(wav(1, (t) => (t >= 0.3 ? 0.5 * Math.sin(2 * Math.PI * 300 * t) : 0), 'lat.wav'));
+      ed.mutate('décalage', (p) => { p.clips[0].start = 0.2; });
+      const o0 = onset(await render(1.5));
+      addFx(c, `audio.${fx}`, params);
+      if (kf) ed.mutate('images clés', (p) => { p.clips[0].audioEffects[0].keyframes = kf; });
+      const o1 = onset(await render(1.5));
+      ok(`latence compensée : ${fx} (attaque alignée à ± 3 ms)`, o0 > 0.45 && Math.abs(o1 - o0) < 0.003, `${((o1 - o0) * 1000).toFixed(2)} ms`);
+    }
+
+    /* --- Projet de la version 1 du module : conversion vers le mixage par piste --- */
+    await reset();
+    c = await mk(wav(1, sine(440, 0.4), 'old.wav'), 0, 0);
+    const old = JSON.parse(JSON.stringify(ed.project));
+    old.ext.audio = { v: 1, tracks: { [track(0).id]: { gain: -6, pan: 0, bus: 1, solo: false } }, buses: [-6, 0], master: 0 };
+    old.clips[0].audioEffects = [{ id: 'fx1', type: 'audio.strip', enabled: true, params: { gain: -6, pan: 0, bus: -6, master: 0, silent: false }, keyframes: {} }];
+    await ed.open(old);
+    const cv = await render();
+    ok('conversion v1 : réglages passés sur la piste et Bus 1, effet de voie retiré, historique vide', Math.abs(track(0).mix.params.volume - 0.501) < 0.001 && track(0).bus === 'bus1' && Math.abs(ed.project.mix.buses[0].mix.params.volume - 0.501) < 0.001 && !ed.project.clips[0].audioEffects.length && !ed.project.ext.audio.legacy && !ed.history.canUndo && Math.abs(rms(cv, 0.2, 0.8) / (0.4 / Math.SQRT2) - 0.251) < 0.01, `${(rms(cv, 0.2, 0.8) / (0.4 / Math.SQRT2)).toFixed(3)}`);
 
     /* --- Mesure LUFS / true peak --- */
     await reset();
@@ -298,7 +366,7 @@ export async function run2() {
   try {
     const want = JSON.parse(sessionStorage.getItem('audio-mix') || '{}');
     const c = ed.project.clips.find((x) => x.id === want.clip);
-    ok('reprise : mixage (master −3 dB) et effets conservés après rechargement', ed.project.id === want.id && ed.project.ext.audio?.master === -3 && c?.audioEffects.find((f) => f.type === 'audio.strip')?.params.master === -3 && c.audioEffects.find((f) => f.type === 'audio.eq')?.params.hp === 120 && c.audio.keyframes.volume?.length === 2);
+    ok('reprise : mixage (master −3 dB) et effets conservés après rechargement', ed.project.id === want.id && Math.abs(ed.project.mix?.master?.params.volume - 0.708) < 0.001 && !c?.audioEffects.some((f) => f.type === 'audio.strip') && c.audioEffects.find((f) => f.type === 'audio.eq')?.params.hp === 120 && c.audio.keyframes.volume?.length === 2);
     ok('reprise : curseur master du panneau à −3 dB', document.querySelector('.audio-strip[data-master] .audio-strip__fader')?.value === '-3');
     ok('reprise : panneau Audio remonté', !!document.querySelector('.audio-mx'));
   } catch (err) { ok('exception', false, err.stack || err.message); }

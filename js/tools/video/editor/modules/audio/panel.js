@@ -1,9 +1,8 @@
-/** panel.js — Panneau « Audio » : table de mixage, niveaux, mesure, outils, forme d'onde. */
+/** panel.js — Panneau « Audio » : table de mixage (mixage par piste du moteur), vumètres, mesure, outils, forme d'onde. */
 import { h } from '../../core/util.js';
 import { findClip, clipDuration } from '../../core/project.js';
-import { meters } from './dsp.js';
 import { measureBuffer } from './measure.js';
-import { audioSel, trackMix, setMix } from './ops.js';
+import { audioSel, BUSES, busOf, setParam, dbToVol, volToDb } from './ops.js';
 import { renderMix } from '../../engine/audio.js';
 
 const fmt = (x, u = '') => (Number.isFinite(x) ? `${x.toFixed(1)}${u}` : '—');
@@ -11,23 +10,31 @@ const dbToH = (db) => Math.max(0, Math.min(1, (db + 60) / 60));
 
 export function mountPanel(el, ed) {
   el.classList.add('audio-mx');
-  const mixState = () => ed.project.ext.audio || { tracks: {}, buses: [0, 0], master: 0 };
 
-  /* --- Niveaux en direct (voies de mixage de la lecture) --- */
-  const bars = { l: h('i'), p: h('i') };
-  let peakHold = -60, raf = 0, buf = null;
+  /* --- Vumètres : un par piste, sous-groupe et master (analyseurs du moteur pendant la lecture) --- */
+  const vus = new Map(); // id du compteur → { l, p, box, hold }
+  const vu = (id, label) => {
+    const l = h('i'), p = h('i'), box = h('div', { class: 'audio-vu', role: 'img', 'aria-label': `Niveau ${label}` }, h('b', {}, l), h('b', {}, p));
+    vus.set(id, { l, p, box, hold: -60 });
+    return box;
+  };
+  let raf = 0, buf = null;
   const loop = () => {
-    let pk = 0, sq = 0;
-    for (const an of meters.list) {
-      buf = buf?.length === an.fftSize ? buf : new Float32Array(an.fftSize);
-      an.getFloatTimeDomainData(buf);
-      let m = 0, s = 0; for (const v of buf) { const a = Math.abs(v); if (a > m) m = a; s += v * v; }
-      pk = Math.max(pk, m); sq += s / buf.length;
+    for (const [id, m] of vus) {
+      const an = ed.audio.meter(id);
+      let pk = 0, sq = 0;
+      if (an) {
+        buf = buf?.length === an.fftSize ? buf : new Float32Array(an.fftSize);
+        an.getFloatTimeDomainData(buf);
+        for (const v of buf) { const a = Math.abs(v); if (a > pk) pk = a; sq += v * v; }
+        sq /= buf.length;
+      }
+      const pkDb = pk > 0 ? 20 * Math.log10(pk) : -60, rmsDb = sq > 0 ? 10 * Math.log10(sq) : -60;
+      m.hold = Math.max(pkDb, m.hold - 0.6);
+      m.l.style.height = `${dbToH(rmsDb) * 100}%`; m.p.style.height = `${dbToH(m.hold) * 100}%`;
+      m.box.dataset.peak = m.hold.toFixed(1);
+      m.box.title = `Efficace ${fmt(rmsDb, ' dB')} · crête ${fmt(m.hold, ' dB')}`;
     }
-    const pkDb = pk > 0 ? 20 * Math.log10(pk) : -60, rmsDb = sq > 0 ? 10 * Math.log10(sq) : -60;
-    peakHold = Math.max(pkDb, peakHold - 0.6);
-    bars.l.style.height = `${dbToH(rmsDb) * 100}%`; bars.p.style.height = `${dbToH(peakHold) * 100}%`;
-    bars.l.parentElement.title = `Efficace ${fmt(rmsDb, ' dB')} · crête ${fmt(peakHold, ' dB')}`;
     raf = requestAnimationFrame(loop);
   };
 
@@ -42,28 +49,43 @@ export function mountPanel(el, ed) {
   };
   const dbv = (v) => (v <= -60 ? '−∞' : `${v.toFixed(1)} dB`);
   const panv = (v) => (Math.abs(v) < 0.01 ? 'C' : v < 0 ? `G ${Math.round(-v * 100)}` : `D ${Math.round(v * 100)}`);
+  const toggle = (text, title, pressed, onclick) => h('button', { type: 'button', class: 'audio-btn', 'aria-pressed': String(!!pressed), title, 'aria-label': title, onclick }, text);
+  const vol = (rec) => volToDb(rec?.params?.volume ?? 1);
+  // Modifie la piste / le sous-groupe / le mix dans le projet (une entrée d'historique).
+  const onTrack = (id, label, fn) => ed.mutate(label, (p) => fn(p.tracks.find((x) => x.id === id), p));
+  const onBus = (id, label, fn) => ed.mutate(label, (p) => fn(busOf(p, id), p));
+  const onMix = (label, fn) => ed.mutate(label, (p) => fn((p.mix ||= {}), p));
 
   function drawStrips() {
-    const p = ed.project, mix = mixState();
+    const p = ed.project, mix = p.mix || {};
+    vus.clear();
     strips.replaceChildren();
     for (const t of p.tracks.filter((x) => x.kind === 'audio')) {
-      const m = mix.tracks[t.id] || { gain: 0, pan: 0, bus: 0, solo: false };
-      const [f, fv] = fader(`Fader ${t.name}`, -60, 12, 0.1, m.gain, (v) => setMix(ed, `Fader ${t.name}`, (s) => { trackMix(s, t.id).gain = v; }), dbv, 'audio-strip__fader');
-      const [pn, pv] = fader(`Panoramique ${t.name}`, -1, 1, 0.01, m.pan, (v) => setMix(ed, `Panoramique ${t.name}`, (s) => { trackMix(s, t.id).pan = v; }), panv);
-      const mute = h('button', { type: 'button', class: 'audio-btn', 'aria-pressed': String(!!t.muted), title: 'Muet', onclick: () => ed.mutate(`Muet ${t.name}`, (pp) => { const tr = pp.tracks.find((x) => x.id === t.id); tr.muted = !tr.muted; }) }, 'M');
-      const solo = h('button', { type: 'button', class: 'audio-btn', 'aria-pressed': String(!!m.solo), title: 'Solo', onclick: () => setMix(ed, `Solo ${t.name}`, (s) => { const x = trackMix(s, t.id); x.solo = !x.solo; }) }, 'S');
-      const bus = h('select', { 'aria-label': `Sous-groupe ${t.name}`, title: 'Sous-groupe', class: 'audio-btn', onchange: (e) => setMix(ed, `Sous-groupe ${t.name}`, (s) => { trackMix(s, t.id).bus = Number(e.target.value); }) },
-        h('option', { value: 0 }, 'Direct'), h('option', { value: 1 }, 'Bus 1'), h('option', { value: 2 }, 'Bus 2'));
-      bus.value = String(m.bus);
-      strips.append(h('div', { class: 'audio-strip', dataset: { track: t.id } }, h('span', { class: 'audio-strip__name' }, t.name), f, fv, pn, pv, h('div', { class: 'audio-row' }, mute, solo), bus));
+      const [f, fv] = fader(`Fader ${t.name}`, -60, 12, 0.1, vol(t.mix), (v) => onTrack(t.id, `Fader ${t.name}`, (tr) => setParam(tr, 'mix', 'volume', dbToVol(v))), dbv, 'audio-strip__fader');
+      const [pn, pv] = fader(`Panoramique ${t.name}`, -1, 1, 0.01, t.mix?.params?.pan ?? 0, (v) => onTrack(t.id, `Panoramique ${t.name}`, (tr) => setParam(tr, 'mix', 'pan', v)), panv);
+      const mute = toggle('M', `Muet ${t.name}`, t.muted, () => onTrack(t.id, `Muet ${t.name}`, (tr) => { tr.muted = !tr.muted; }));
+      const solo = toggle('S', `Solo ${t.name}`, t.solo, () => onTrack(t.id, `Solo ${t.name}`, (tr) => { tr.solo = !tr.solo; }));
+      const bus = h('select', { 'aria-label': `Sortie ${t.name}`, title: 'Sortie', class: 'audio-btn',
+        onchange: (e) => onTrack(t.id, `Sortie ${t.name}`, (tr, pp) => { if (e.target.value) tr.bus = busOf(pp, e.target.value).id; else delete tr.bus; }) },
+      h('option', { value: '' }, 'Master'), ...BUSES.map((b) => h('option', { value: b.id }, b.name)));
+      bus.value = t.bus || '';
+      strips.append(h('div', { class: 'audio-strip', dataset: { track: t.id } }, h('span', { class: 'audio-strip__name' }, t.name),
+        h('div', { class: 'audio-row' }, f, vu(t.id, t.name)), fv, pn, pv, h('div', { class: 'audio-row' }, mute, solo), bus));
     }
-    for (const [i, g] of mix.buses.entries()) {
-      const [f, fv] = fader(`Fader Bus ${i + 1}`, -60, 12, 0.1, g, (v) => setMix(ed, `Bus ${i + 1}`, (s) => { s.buses[i] = v; }), dbv, 'audio-strip__fader');
-      strips.append(h('div', { class: 'audio-strip', dataset: { bus: i + 1 } }, h('span', { class: 'audio-strip__name' }, `Bus ${i + 1}`), f, fv));
+    for (const b of BUSES) {
+      const cur = mix.buses?.find((x) => x.id === b.id);
+      const [f, fv] = fader(`Fader ${b.name}`, -60, 12, 0.1, vol(cur?.mix), (v) => onBus(b.id, b.name, (x) => setParam(x, 'mix', 'volume', dbToVol(v))), dbv, 'audio-strip__fader');
+      const mute = toggle('M', `Muet ${b.name}`, cur?.muted, () => onBus(b.id, `Muet ${b.name}`, (x) => { x.muted = !x.muted; }));
+      strips.append(h('div', { class: 'audio-strip', dataset: { bus: b.id } }, h('span', { class: 'audio-strip__name' }, b.name), h('div', { class: 'audio-row' }, f, vu(b.id, b.name)), fv, mute));
     }
-    const [mf, mv] = fader('Fader Master', -60, 12, 0.1, mix.master, (v) => setMix(ed, 'Master', (s) => { s.master = v; }), dbv, 'audio-strip__fader');
+    const [mf, mv] = fader('Fader Master', -60, 12, 0.1, vol(mix.master), (v) => onMix('Master', (m) => setParam(m, 'master', 'volume', dbToVol(v))), dbv, 'audio-strip__fader');
+    const lim = mix.limiter || {};
+    const limOn = h('input', { type: 'checkbox', id: 'audio-lim', checked: !!lim.enabled, onchange: (e) => onMix(e.target.checked ? 'Limiteur activé' : 'Limiteur désactivé', (m) => { m.limiter = { threshold: -1, release: 0.1, ...m.limiter, enabled: e.target.checked }; }) });
+    const [lt, ltv] = fader('Plafond du limiteur', -24, 0, 0.1, lim.threshold ?? -1, (v) => onMix('Plafond du limiteur', (m) => { m.limiter = { enabled: false, release: 0.1, ...m.limiter, threshold: v }; }), (v) => `${v.toFixed(1)} dB`);
+    const [lr, lrv] = fader('Relâchement du limiteur', 10, 1000, 1, Math.round((lim.release ?? 0.1) * 1000), (v) => onMix('Relâchement du limiteur', (m) => { m.limiter = { enabled: false, threshold: -1, ...m.limiter, release: v / 1000 }; }), (v) => `${v} ms`);
     strips.append(h('div', { class: 'audio-strip audio-strip--master', dataset: { master: '1' } }, h('span', { class: 'audio-strip__name' }, 'Master'),
-      h('div', { class: 'audio-row' }, mf, h('div', { class: 'audio-vu', role: 'img', 'aria-label': 'Niveau du mix' }, h('b', {}, bars.l), h('b', {}, bars.p))), mv));
+      h('div', { class: 'audio-row' }, mf, vu('master', 'du mix')), mv,
+      h('div', { class: 'audio-lim' }, h('label', { for: 'audio-lim' }, limOn, 'Limiteur'), lt, ltv, lr, lrv)));
   }
 
   /* --- Mesure --- */

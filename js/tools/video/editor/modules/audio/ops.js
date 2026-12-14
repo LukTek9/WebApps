@@ -4,7 +4,6 @@ import { Registry } from '../../core/registry.js';
 import { uid, EPS } from '../../core/util.js';
 import { peakOf, detectSilences } from './measure.js';
 
-export const DEFAULT_MIX = () => ({ tracks: {}, buses: [0, 0], master: 0 });
 const lin2db = (x) => 20 * Math.log10(x);
 
 /** Clips audio (piste audio, avec média) de la sélection. */
@@ -17,24 +16,45 @@ export function ensureFx(ed, c, type) {
   return fx;
 }
 
-/** Réglages d'une piste (ext.audio) avec valeurs par défaut. */
-export const trackMix = (mix, id) => (mix.tracks[id] ||= { gain: 0, pan: 0, bus: 0, solo: false });
+/* ---------- Mixage par piste du moteur (track.mix, track.solo / muted / bus, project.mix) ---------- */
+export const BUSES = [{ id: 'bus1', name: 'Bus 1' }, { id: 'bus2', name: 'Bus 2' }];
+/** Fader en dB (−60 = silence) ↔ volume linéaire du moteur. */
+export const dbToVol = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
+export const volToDb = (v) => (v > 0 ? Math.max(-60, Math.round(lin2db(v) * 10) / 10) : -60);
 
-/** Reporte l'état du mixage (faders, pan, sous-groupes, solo, master) sur l'effet « Voie » de chaque clip audio. */
-export function applyMix(ed, p) {
-  const mix = (p.ext.audio ||= { v: 1, ...DEFAULT_MIX() });
-  const anySolo = p.tracks.some((t) => t.kind === 'audio' && mix.tracks[t.id]?.solo);
-  for (const c of p.clips) {
-    const tr = p.tracks.find((t) => t.id === c.trackId);
-    if (tr?.kind !== 'audio') continue;
-    const m = trackMix(mix, tr.id), fx = ensureFx(ed, c, 'audio.strip');
-    Object.assign(fx.params, { gain: m.gain, pan: m.pan, bus: m.bus ? mix.buses[m.bus - 1] : 0, master: mix.master, silent: anySolo && !m.solo });
-  }
+/** Fixe rec.params[key] de l'enregistrement animable holder[field] (créé au besoin). */
+export function setParam(holder, field, key, value) {
+  const r = (holder[field] ||= {});
+  (r.params ||= {})[key] = value;
+  r.keyframes ||= {};
+}
+/** Sous-groupe `id` du projet (créé au besoin, volume neutre). */
+export function busOf(p, id) {
+  const list = ((p.mix ||= {}).buses ||= []);
+  let b = list.find((x) => x.id === id);
+  if (!b) list.push((b = { id, name: BUSES.find((x) => x.id === id)?.name || id, mix: { params: { volume: 1 }, keyframes: {} } }));
+  return b;
 }
 
-/** Change l'état du mixage puis le reporte sur les clips : une seule entrée d'historique. */
-export function setMix(ed, label, fn) {
-  ed.mutate(label, (p) => { p.ext.audio ||= { v: 1, ...DEFAULT_MIX() }; fn(p.ext.audio, p); applyMix(ed, p); });
+/**
+ * Projets de la version 1 du module : réglages dans ext.audio (dB) recopiés sur un effet « audio.strip » par clip.
+ * Ils passent sur le mixage par piste du moteur ; les effets de voie des clips sont retirés.
+ */
+export function convertLegacy(p) {
+  const old = p.ext.audio?.legacy;
+  if (!old) return;
+  for (const t of p.tracks) {
+    const m = old.tracks?.[t.id];
+    if (t.kind !== 'audio' || !m) continue;
+    if (m.gain) setParam(t, 'mix', 'volume', dbToVol(m.gain));
+    if (m.pan) setParam(t, 'mix', 'pan', m.pan);
+    if (m.solo) t.solo = true;
+    if (m.bus) t.bus = busOf(p, `bus${m.bus}`).id;
+  }
+  (old.buses || []).forEach((g, i) => { if (g) setParam(busOf(p, `bus${i + 1}`), 'mix', 'volume', dbToVol(g)); });
+  if (old.master) setParam(p.mix ||= {}, 'master', 'volume', dbToVol(old.master));
+  for (const c of p.clips) c.audioEffects = c.audioEffects.filter((f) => f.type !== 'audio.strip');
+  delete p.ext.audio.legacy;
 }
 
 /** Fondu d'entrée / sortie : images clés de volume. */
@@ -46,13 +66,11 @@ export function fade(ed, which, d = 0.5) {
     for (const c of p.clips.filter((x) => ids.includes(x.id))) fadeClip(c, which, d);
   });
 }
-// Le mixeur du cœur ignore une image clé posée pile à la fin du clip : la dernière est posée 1 ms avant.
-const END = 0.001;
 function fadeClip(c, which, d) {
-  const dur = clipDuration(c), len = Math.min(d, dur - END);
+  const dur = clipDuration(c), len = Math.min(d, dur);
   const base = c.audio.params.volume ?? 1;
   if (which === 'in') { const v = paramValue(c.audio, 'volume', len); setKeyframe(c.audio, 'volume', 0, 0); setKeyframe(c.audio, 'volume', len, v ?? base); }
-  else { const v = paramValue(c.audio, 'volume', dur - len); setKeyframe(c.audio, 'volume', dur - len, v ?? base); setKeyframe(c.audio, 'volume', dur - END, 0); }
+  else { const v = paramValue(c.audio, 'volume', dur - len); setKeyframe(c.audio, 'volume', dur - len, v ?? base); setKeyframe(c.audio, 'volume', dur, 0); }
 }
 
 /** Fondu enchaîné entre deux clips audio sélectionnés (durée = chevauchement s'il existe, sinon `d`). */
