@@ -14,6 +14,7 @@ import { syncOffset, createMulticam, switchAngle, mountMulticam } from './multic
 import { buildProxy, reconcile, detachAll, wrapExport, applyQuality } from './proxy.js';
 import { mountCurves } from './curves.js';
 import { mountMontage, mountMarkers, mountSpeed, mountBins, mountHistory, mountShortcuts } from './panels.js';
+import { registerOverlays } from './overlays.js';
 
 const KEYS_STORE = 'vedit.montage-avance.keys.v1';
 
@@ -81,6 +82,10 @@ export default {
     tool('slip', 'Glisser le contenu (slip)', ops.slip);
     tool('slide', 'Glisser le clip (slide)', ops.slide);
     tool('roll', 'Raccord (roll)', (p, l, d, side) => ops.roll(p, l, d, side || 'end'));
+    // Outils souris de la timeline (ed.view.tool, hors projet) : glisser un clip = slip ou slide ; V revient à la sélection.
+    const mouseTool = (name, label, keys, order) => cmd(`tool-${name}`, label, (ed) => { ed.view.tool = ed.view.tool === `${ID}.${name}` ? 'select' : `${ID}.${name}`; ed.emit('view', 'tool'); }, keys, ['Timeline', order]);
+    mouseTool('slip', 'Outil slip (glisser le contenu)', 'Y', 22);
+    mouseTool('slide', 'Outil slide (glisser le clip)', 'U', 23);
     for (const [dir, f] of [['left', -1], ['right', 1]]) {
       const arrow = dir === 'left' ? 'ArrowLeft' : 'ArrowRight';
       const word = dir === 'left' ? 'à gauche' : 'à droite';
@@ -263,6 +268,7 @@ export default {
     api.panel({ id: 'multicam', title: 'Multicam', icon: 'cctv', zone: 'right', order: 80, mount: mountMulticam });
     api.panel({ id: 'shortcuts', title: 'Raccourcis', icon: 'keyboard', zone: 'right', order: 90, mount: (el, ed) => mountShortcuts(el, ed, (keysApi ||= shortcutsApi(ed.registry))) });
     api.panel({ id: 'curves', title: 'Courbes', icon: 'spline', zone: 'bottom', order: 20, mount: mountCurves });
+    registerOverlays(api);
 
     api.onMount((ed) => {
       resetState();

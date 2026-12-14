@@ -18,13 +18,26 @@
 .tt-cue textarea { width: 100%; resize: vertical; }
 .tt-fonts { list-style: none; margin: 0; padding: 0; }
 .tt-fonts li { padding: 2px 0; font-size: 1.1rem; }
-/* Poignées de transition sur les clips de la timeline */
+/* Poignées de transition (calque de timeline du cœur) */
+.tt-handles { position: absolute; inset: 0; }
 .tt-handle {
-  position: absolute; top: 0; bottom: 0; z-index: 2; min-width: 6px; cursor: ew-resize;
+  position: absolute; z-index: 2; min-width: 6px; cursor: ew-resize; pointer-events: auto; border-radius: 4px;
   background: linear-gradient(to var(--tt-to, right), rgba(17, 24, 39, 0.55), rgba(17, 24, 39, 0.1));
 }
-.tt-handle--in { left: 0; --tt-to: left; border-right: 2px solid #111827; }
-.tt-handle--out { right: 0; --tt-to: right; border-left: 2px solid #111827; }
+.tt-handle--in { --tt-to: left; border-right: 2px solid #111827; }
+.tt-handle--out { --tt-to: right; border-left: 2px solid #111827; }
+.tt-handle--cross { background: linear-gradient(to right, rgba(17, 24, 39, 0.1), rgba(17, 24, 39, 0.55) 50%, rgba(17, 24, 39, 0.1)); border-left: 2px solid #111827; }
 .tt-handle__grip { position: absolute; top: 50%; width: 10px; height: 22px; margin-top: -11px; border-radius: 3px; background: #fff; border: 2px solid #111827; }
-.tt-handle--in .tt-handle__grip { right: -6px; }
+.tt-handle--in .tt-handle__grip, .tt-handle--cross .tt-handle__grip { right: -6px; }
 .tt-handle--out .tt-handle__grip { left: -6px; }
+/* Poignées de l'aperçu (position des titres et formes, taille des formes) */
+.tt-pos {
+  position: absolute; left: 0; top: 0; width: 22px; height: 22px; margin: -11px 0 0 -11px; padding: 0; cursor: move;
+  border: 2px solid #111827; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6);
+}
+.tt-pos--size { border-radius: 3px; cursor: nwse-resize; }
+.tt-pos:focus-visible { outline: 3px solid var(--ve-accent); outline-offset: 2px; }
+@media (pointer: coarse) { .tt-pos { width: 44px; height: 44px; margin: -22px 0 0 -22px; } }
+/* Sous-titres produits par le module IA */
+.tt-ia__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.tt-ia__list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }

@@ -12,13 +12,16 @@ import { registerGenerators } from './generators.js';
 import { registerSubtitles, parseSubs, toSrt, toVtt, SUB_TYPE } from './subtitles.js';
 import { importFont, restoreFonts, isLoaded } from './fonts.js';
 import { registerPanels } from './panels.js';
-import { mountHandles } from './handles.js';
+import { registerHandles, prevNeighbor } from './handles.js';
 
 export const MOD = 'transitions-titres';
 export const full = (t) => (String(t).includes('.') ? t : `${MOD}.${t}`);
 
-/** Pose ou retire une transition sur un côté de clips. */
-function setTransition(ed, { clipIds, side = 'in', type, duration, params } = {}) {
+/**
+ * Pose ou retire une transition sur un côté de clips. Entrée d'un clip collé à un voisin de la même piste :
+ * fondu enchaîné du moteur (cross, centré sur la coupe) sauf `cross: false` ; un réglage existant est gardé.
+ */
+function setTransition(ed, { clipIds, side = 'in', type, duration, params, cross } = {}) {
   const ids = new Set(clipIds || [...ed.selection]);
   const def = type ? ed.registry.transitions.get(full(type)) : null;
   if (type && !def) return;
@@ -28,10 +31,12 @@ function setTransition(ed, { clipIds, side = 'in', type, duration, params } = {}
       if (!type) { c.transitions[side] = null; continue; }
       const cur = c.transitions[side];
       const d = Number(duration ?? (cur?.type === def.id ? cur.duration : def.duration)) || 1;
+      const x = side === 'in' && (cross ?? (cur ? !!cur.cross : !!prevNeighbor(p, c)));
       c.transitions[side] = {
         type: def.id,
         duration: Math.max(0.04, Math.min(d, clipDuration(c))),
         params: { ...Registry.defaults(def), ...(cur?.type === def.id ? cur.params : {}), ...(params || {}) },
+        ...(x ? { cross: true } : {}),
       };
     }
   });
@@ -71,7 +76,11 @@ export default {
     api.command({
       id: 'junction',
       label: 'Transition sur la jonction',
-      /** { leftId, rightId, type, duration } : même piste → sortie + entrée ; pistes différentes → entrée du clip du dessus. */
+      /**
+       * { leftId, rightId, type, duration } : clips collés sur la même piste → fondu enchaîné du moteur (entrée
+       * `cross` du second, centrée sur la coupe) ; même piste avec un trou → sortie + entrée ; pistes différentes
+       * → entrée du clip du dessus.
+       */
       run(ed, { leftId, rightId, type = 'fade', duration } = {}) {
         const p = ed.project;
         const a = p.clips.find((c) => c.id === leftId), b = p.clips.find((c) => c.id === rightId);
@@ -79,7 +88,13 @@ export default {
         const def = ed.registry.transitions.get(full(type));
         if (!def) return;
         const d = Number(duration) || def.duration || 1;
-        if (a.trackId === b.trackId) {
+        if (a.trackId === b.trackId && Math.abs(clipEnd(a) - b.start) < 1e-3) {
+          ed.mutate(`Fondu enchaîné : ${def.name}`, (pp) => {
+            pp.clips.find((x) => x.id === a.id).transitions.out = null;
+            const c = pp.clips.find((x) => x.id === b.id);
+            c.transitions.in = { type: def.id, duration: Math.max(0.04, Math.min(d, clipDuration(c))), params: Registry.defaults(def), cross: true };
+          });
+        } else if (a.trackId === b.trackId) {
           ed.mutate(`Jonction : ${def.name}`, (pp) => {
             for (const [id, side] of [[a.id, 'out'], [b.id, 'in']]) {
               const c = pp.clips.find((x) => x.id === id);
@@ -160,6 +175,26 @@ export default {
       },
     });
     api.command({
+      id: 'subtitles-from-ia',
+      label: 'Incruster des sous-titres de l’IA',
+      /**
+       * { trackId } : copie une piste de project.ext.ia.subtitleTracks (temps de timeline) dans un clip
+       * « Sous-titres » : celui de la piste (genClipId) s'il existe, sinon un nouveau clip à 0 s.
+       */
+      run(ed, { trackId } = {}) {
+        const track = (ed.project.ext.ia?.subtitleTracks || []).find((t) => t.id === trackId);
+        if (!track?.cues?.length) { ed.ui.toast('Piste de sous-titres introuvable ou vide.', 'error'); return null; }
+        const gen = ed.project.clips.find((c) => c.id === track.genClipId && c.generator?.type === SUB_TYPE);
+        const off = gen?.start || 0;
+        const cues = track.cues.map((c) => ({ start: c.start - off, end: c.end - off, text: c.text }));
+        if (gen) { writeCues(ed, gen.id, cues, 'Sous-titres de l’IA'); return gen.id; }
+        const id = ed.exec(`${MOD}.subtitles-add`, { text: toSrt(cues) });
+        // Même lien que le module ia : une nouvelle transcription met ce clip à jour au lieu d'en créer un autre.
+        if (id) ed.mutate('Sous-titres de l’IA', (p) => { const t = p.ext.ia?.subtitleTracks?.find((x) => x.id === trackId); if (t) t.genClipId = id; });
+        return id;
+      },
+    });
+    api.command({
       id: 'font-import',
       label: 'Importer une police',
       async run(ed, { file } = {}) {
@@ -176,6 +211,7 @@ export default {
     api.menu({ menu: 'Effets', label: 'Nouvelle piste de sous-titres', command: 'subtitles-add', order: 14 });
 
     registerPanels(api, { full, subtitleClip });
+    registerHandles(api);
 
     api.onMount((ed) => {
       const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./style.css', import.meta.url) });
@@ -188,8 +224,7 @@ export default {
       };
       loadFonts();
       const off = ed.on('change', (e) => { if (e.reason === 'open' || e.reason === 'history') loadFonts(); });
-      const offHandles = mountHandles(ed);
-      return () => { link.remove(); off(); offHandles(); };
+      return () => { link.remove(); off(); };
     });
   },
 };

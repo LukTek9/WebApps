@@ -158,6 +158,39 @@ export async function phase1() {
     ok('raccourci Alt+Maj+← (raccord d’une image)', close(vids()[1].out, 1.1 - 1 / 30));
     clear();
 
+    /* Outils souris slip (Y) / slide (U) : glisser un clip, par le calque de timeline du cœur */
+    ed.view.pps = 200; ed.emit('view', 'pps');
+    ow(A, 0.5, 1.5, 0);
+    await sleep(30);
+    const mouseDrag = (id, dx) => {
+      const n = document.querySelector(`.ve-tl .ve-clip[data-clip="${id}"]`), rr = n.getBoundingClientRect();
+      const x = rr.left + rr.width / 2, y = rr.top + rr.height / 2;
+      n.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, bubbles: true, cancelable: true, pointerId: 3 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: x + dx, clientY: y, pointerId: 3 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3 }));
+    };
+    document.querySelector('.vedit').focus();
+    document.querySelector('.vedit').dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true }));
+    tab('montage');
+    const pressed = (label) => [...panel('montage').querySelectorAll('button')].find((b) => b.textContent.startsWith(label))?.getAttribute('aria-pressed');
+    ok('raccourci Y : outil slip actif (bouton du panneau enfoncé, curseur de la timeline)', ed.view.tool === X('slip') && pressed('Outil slip') === 'true' && document.querySelector('.ve-tl')?.dataset.tool === X('slip'));
+    mouseDrag(vids()[0].id, -0.2 * ed.view.pps);
+    v = vids()[0];
+    ok('slip à la souris (outil Y + glisser) : contenu décalé, clip immobile, son lié suivi', close(v.in, 0.7) && close(v.out, 1.7) && close(v.start, 0) && close(auds()[0].in, 0.7), `${v.in} / ${v.start}`);
+    ok('slip à la souris : un seul « Annuler »', undoRedo(() => close(vids()[0].in, 0.7)));
+    clear();
+    ow(A, 0, 0.5, 0); ow(A, 0.5, 1, 0.5); ow(A, 1, 1.5, 1);
+    await sleep(30);
+    ed.exec(X('tool-slide'));
+    mouseDrag(vids()[1].id, 0.1 * ed.view.pps);
+    [c0, c1, c2] = vids();
+    ok('slide à la souris (outil U + glisser) : le clip bouge, les voisins s’ajustent', close(c1.start, 0.6) && close(c0.out, 0.6) && close(c2.start, 1.1) && close(c2.in, 1.1), `${c1.start}`);
+    ed.exec('core.tool-select');
+    const ov = ed.registry.timelineOverlays.find((o) => o.id === `${MA}.ranges`);
+    const passed = ov.pointerdown(new PointerEvent('pointerdown', { altKey: true, shiftKey: true }), { clip: vids()[1], track: ed.project.tracks.find((t) => t.id === vids()[1].trackId) }, { editor: ed });
+    ok('outil sélection (V) : le calque laisse tous les clics au cœur et aux autres modules', ed.view.tool === 'select' && passed === false && pressed('Outil slide') === 'false');
+    clear();
+
     /* Marqueurs */
     ow(B, 0, 3, 0);
     const mid = ed.exec(X('marker-add'), { time: 1, name: 'Plan large', color: '#ef4444', note: 'à revoir' });
@@ -170,6 +203,9 @@ export async function phase1() {
     ed.exec(X('marker-next')); const n1 = ed.time; ed.exec(X('marker-next')); const n2 = ed.time; ed.exec(X('marker-prev'));
     ok('navigation entre marqueurs', close(n1, 0.2, 0.02) && close(n2, 1, 0.02) && close(ed.time, 0.2, 0.02));
     ok('marqueurs visibles sur la règle de la timeline', document.querySelectorAll('.ve-tl__marker').length === 2);
+    const band = document.querySelector('.ve-tl__overlay .ma-tl__range');
+    ok('plage du marqueur dessinée sur la règle (calque de timeline)', document.querySelectorAll('.ve-tl__overlay .ma-tl__range').length === 1 && close(band.getBoundingClientRect().width, 0.4 * ed.view.pps, 2) && close(band.getBoundingClientRect().height, document.querySelector('.ve-tl__ruler').getBoundingClientRect().height, 2));
+    ok('marques d’entrée / de sortie visibles sur la règle', !!document.querySelector('.ve-tl__overlay .ma-tl__io'));
     ok('marqueurs : annuler / rétablir', undoRedo(() => editor().project.markers.find((m) => m.id === mid)?.note === 'validé'));
     tab('markers');
     ok('panneau Marqueurs : liste', panel('markers').querySelectorAll('.ma-list > li').length === 2);
@@ -193,6 +229,7 @@ export async function phase1() {
     const f1 = await sample(0.6), f2 = await sample(1.4), f3 = await sample(2.6);
     ok('image figée (1 s insérée, image constante)', fz && close(fz.start, 0.5) && close(fz.start + (fz.out - fz.in) / fz.speed, 1.5) && vids().length === 3 && close(vids()[2].start, 1.5) && near(f1, RED) && near(f2, RED) && near(f3, BLUE), `${f1} ${f2} ${f3}`);
     ok('image figée : annuler / rétablir', undoRedo(() => vids().length === 3));
+    ok('décoration du clip : badge « Figée »', document.querySelector(`.ve-tl .ve-clip[data-clip="${fz.id}"] .ma-badge`)?.textContent === 'Figée');
     clear();
     ow(A, 0, 2, 0);
     ed.select([vids()[0].id]);
@@ -203,6 +240,7 @@ export async function phase1() {
     const end = vs.at(-1).start + (vs.at(-1).out - vs.at(-1).in) / vs.at(-1).speed;
     ok('rampe de vitesse (8 segments vidéo + son, vitesses croissantes)', vs.length === 8 && as.length === 8 && vs.every((c, i) => !i || c.speed > vs[i - 1].speed) && close(end, expect, 1e-3) && vs.every((c, i) => c.link === as[i].link) && new Set(vs.map((c) => c.link)).size === 8, `${end.toFixed(3)} / ${expect.toFixed(3)}`);
     ok('rampe : annuler / rétablir', undoRedo(() => vids().length === 8));
+    ok('décoration des clips : badge « Rampe » sur chaque segment', [...document.querySelectorAll('.ve-tl .ma-badge')].filter((b) => b.textContent === 'Rampe').length === 16);
     clear();
 
     /* Groupes, composés, attributs */
@@ -270,6 +308,43 @@ export async function phase1() {
     sel.value = 'ease'; sel.dispatchEvent(new Event('change'));
     rec = ed.project.clips.find((x) => x.id === v.id).transform;
     ok('éditeur de courbes : interpolation choisie au clavier/souris', rec.keyframes.x[0].i === 'ease' && rec.keyframes.x.length > 3 && keyBefore);
+
+    /* Trajectoire des positions sur l'aperçu (calque d'aperçu du cœur) */
+    const dur = 2;
+    ed.mutate('test : trajectoire', (p) => {
+      const c = p.clips.find((x) => x.id === v.id);
+      c.transform.keyframes = {};
+      curves.setKey(c.transform, 'x', 0, -200, 'ease');
+      curves.setKey(c.transform, 'x', dur, 300); // pile à la fin du clip
+      curves.setKey(c.transform, 'y', 0, 0);
+    });
+    ed.select([v.id], 'set', { linked: false });
+    await ed.renderPreview(1);
+    await sleep(30);
+    const lay = document.querySelector('.ve-preview__overlay'), lr = lay.getBoundingClientRect();
+    const W = ed.project.settings.width, H = ed.project.settings.height, k = lr.width / W;
+    const dots = () => [...lay.querySelectorAll('.ma-path__dot')];
+    const ctr = (el) => { const q = el.getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; };
+    const [d0, d1] = dots();
+    ok('trajectoire : un point par image clé, clé pile à la fin du clip comprise', dots().length === 2 && !!lay.querySelector('.ma-path polyline')?.getAttribute('points')
+      && close(ctr(d0)[0], lr.left + (W / 2 - 200) * k, 2) && close(ctr(d1)[0], lr.left + (W / 2 + 300) * k, 2) && close(ctr(d1)[1], lr.top + (H / 2) * k, 2), dots().length);
+    const last = await sample(dur - 1 / 30 / 2 + 1e-4);
+    rec = ed.project.clips.find((x) => x.id === v.id).transform;
+    ok('clé pile à la fin du clip : valeur atteinte à la dernière image', close(paramValue(rec, 'x', dur), 300) && paramValue(rec, 'x', dur - 1 / 30) > 280 && Array.isArray(last));
+    d1.dispatchEvent(new PointerEvent('pointerdown', { clientX: ctr(d1)[0], clientY: ctr(d1)[1], bubbles: true, pointerId: 5 }));
+    d1.dispatchEvent(new PointerEvent('pointermove', { clientX: lr.left + (W / 2 + 100) * k, clientY: lr.top + (H / 2 + 80) * k, bubbles: true, pointerId: 5 }));
+    d1.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 5 }));
+    rec = ed.project.clips.find((x) => x.id === v.id).transform;
+    const lx = (key, t) => rec.keyframes[key].find((q) => !q.b && close(q.t, t)).v;
+    ok('trajectoire : glisser un point déplace la clé (x, y), interpolation gardée', close(lx('x', dur), 100, 2) && close(lx('y', dur), 80, 2) && rec.keyframes.x[0].i === 'ease' && rec.keyframes.x.length > 3, `${lx('x', dur)}, ${lx('y', dur)}`);
+    ok('trajectoire : un seul « Annuler »', undoRedo(() => close(editor().project.clips.find((x) => x.id === v.id).transform.keyframes.x.find((q) => !q.b && close(q.t, dur)).v, 100, 2)));
+    dots()[0].focus();
+    dots()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+    rec = ed.project.clips.find((x) => x.id === v.id).transform;
+    ok('trajectoire au clavier (Maj+↓ : 10 px), focus gardé', close(lx('y', 0), 10, 0.5) && document.activeElement?.classList.contains('ma-path__dot'), `${lx('y', 0)} / ${document.activeElement?.className}`);
+    ed.select([]);
+    await sleep(20);
+    ok('trajectoire masquée sans sélection', !dots().length);
 
     /* Historique */
     tab('history');
