@@ -11,7 +11,9 @@ export function mountPreview(el, ed) {
   const stage = h('div', { class: 've-preview__stage' }, canvas, overlay);
   const tc = h('output', { class: 've-preview__tc', 'aria-label': 'Position' }, '00:00:00:00');
   const dur = h('span', { class: 've-preview__dur' }, '00:00:00:00');
+  // Superposé à la scène (pas dans la barre) : son apparition ne change ni la hauteur de l'aperçu ni la taille de l'image.
   const warn = h('p', { class: 've-preview__warn', role: 'status', hidden: true });
+  stage.append(warn);
   const b = (ico, label, command, key) => {
     const x = h('button', { type: 'button', class: 've-icon-btn', 'aria-label': label, title: key ? `${label} (${key})` : label }, icon(ico));
     x.addEventListener('click', () => ed.exec(command));
@@ -25,8 +27,7 @@ export function mountPreview(el, ed) {
     h('div', { class: 've-preview__time' }, tc, h('span', { 'aria-hidden': 'true' }, ' / '), dur),
     h('div', { class: 've-preview__ctrls' }, b('skip-back', 'Début', 'core.home', 'Début'), b('rewind', 'Lecture arrière', 'core.shuttle-back', 'J'),
       b('step-back', 'Image précédente', 'core.frame-prev', '←'), playBtn, b('step-forward', 'Image suivante', 'core.frame-next', '→'),
-      b('fast-forward', 'Lecture avant', 'core.shuttle-fwd', 'L'), b('skip-forward', 'Fin', 'core.end', 'Fin'), compareBtn),
-    warn));
+      b('fast-forward', 'Lecture avant', 'core.shuttle-fwd', 'L'), b('skip-forward', 'Fin', 'core.end', 'Fin'), compareBtn)));
   refreshIcons(el);
 
   try {

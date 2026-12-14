@@ -26,7 +26,7 @@ async function decodeAudio(file, sampleRate) {
 /**
  * Analyse un fichier → { info, video?, image?, audio? }.
  * info : { type: video|audio|image, duration, width, height, fps, hasVideo, hasAudio }.
- * opts.hevcProxy(track) → Blob : copie légère d'une vidéo H.265 que le navigateur ne décode pas.
+ * opts.hevcProxy(track) → Blob | null : copie légère d'une vidéo H.265 que le navigateur ne décode pas (null : conversion en cours).
  */
 export async function openMedia(file, sampleRate = 48000, opts = {}) {
   const kind = await sniff(file);
@@ -45,25 +45,25 @@ export async function openMedia(file, sampleRate = 48000, opts = {}) {
   }
   let vfile = file, vtrack = demuxed.video, hevc = null;
   // H.265 que ce navigateur ne décode pas : copie légère fournie par opts.hevcProxy (voir engine/hevc/).
+  // Copie pas encore prête (null) : média sans image d'aperçu jusqu'à la fin de la conversion en arrière-plan.
+  let video = null, pending = false;
   if (vtrack && opts.hevcProxy && /^(hvc1|hev1)\b/.test(vtrack.codec) && !(await canDecode(vtrack))) {
-    vfile = await opts.hevcProxy(vtrack);
-    const proxy = (await sniff(vfile)) === 'mp4' ? await demuxMp4(vfile) : await demuxWebm(vfile);
-    if (!proxy.video) throw new Error('Copie légère illisible.');
     hevc = { file, track: vtrack };
-    vtrack = proxy.video;
-  }
-  const video = vtrack ? await new VideoSource(vfile, vtrack).init() : null;
+    vfile = await opts.hevcProxy(vtrack);
+    if (vfile) video = await openProxy(vfile);
+    else pending = true;
+  } else if (vtrack) video = await new VideoSource(vfile, vtrack).init();
   let audio = null;
   if (demuxed.audio) audio = await decodeAudio(file, sampleRate).catch(() => null);
   const duration = Math.max(demuxed.duration || 0, audio?.duration || 0);
   return {
     info: {
-      type: video ? 'video' : 'audio',
+      type: video || pending ? 'video' : 'audio',
       duration,
       width: demuxed.video?.width || 0,
       height: demuxed.video?.height || 0,
-      fps: video ? Math.round(1 / video.frameDuration * 100) / 100 : 0,
-      hasVideo: !!video,
+      fps: video ? Math.round(1 / video.frameDuration * 100) / 100 : pending ? trackFps(vtrack) : 0,
+      hasVideo: !!video || pending,
       hasAudio: !!audio,
       codec: demuxed.video?.codec || '',
     },
@@ -71,6 +71,19 @@ export async function openMedia(file, sampleRate = 48000, opts = {}) {
     audio,
     hevc, // { file, track } : original H.265 relu en pleine qualité à l'export ; video est alors la copie légère
   };
+}
+
+/** Copie légère (Blob MP4/WebM) → VideoSource prête. */
+export async function openProxy(blob) {
+  const proxy = (await sniff(blob)) === 'mp4' ? await demuxMp4(blob) : await demuxWebm(blob);
+  if (!proxy.video) throw new Error('Copie légère illisible.');
+  return new VideoSource(blob, proxy.video).init();
+}
+
+/** Images/s d'une piste démuxée (même calcul que VideoSource.frameDuration). */
+function trackFps(track) {
+  const pts = track.samples.map((x) => x.pts).sort((a, b) => a - b);
+  return Math.round(1e8 / ((pts[1] - pts[0]) || track.samples[0]?.dur || 33333)) / 100;
 }
 
 /** Vignette (data URL JPEG ~160 px) : première image de la vidéo ou de l'image. */

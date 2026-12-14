@@ -83,7 +83,7 @@ const state = (ed) => JSON.stringify({ media: ed.project.media, clips: ed.projec
 export async function phase1() {
   results.length = 0;
   const ed = editor();
-  const realConfirm = ed.ui.confirm, realProgress = ed.ui.progress;
+  const realConfirm = ed.ui.confirm;
   const origSupported = VideoDecoder.isConfigSupported.bind(VideoDecoder);
   const spy = spies(ed);
   try {
@@ -133,45 +133,42 @@ export async function phase1() {
     HEVC_DECODER.files[1].sha256 = realHash;
     ok('décodeur modifié : refusé (SHA-256), aucun Worker, rien en cache', !ids.length && spy.workers === 0 && /fichier différent de la version vérifiée/.test(spy.toasts.at(-1)) && !(await decoderCached(HEVC_DECODER.files)), spy.toasts.at(-1));
 
-    // 4. Annulation pendant la conversion (bouton Annuler du vrai dialogue).
-    let cancelTitle = '';
-    ed.ui.progress = (o) => {
-      const p = realProgress(o);
-      const upd = p.update;
-      p.update = (v, m) => {
-        upd(v, m);
-        const d = document.querySelector('.ve-dialog[open]');
-        if (d && !cancelTitle) { cancelTitle = d.querySelector('.ve-dialog__title').textContent; [...d.querySelectorAll('button')].find((b) => b.textContent === 'Annuler').click(); }
-      };
-      return p;
-    };
+    // 4. Annulation pendant la conversion (bouton Annuler du panneau Médias, conversion en arrière-plan).
     spy.reset();
-    before = state(ed);
     ids = await ed.importFiles([file]);
-    ed.ui.progress = realProgress;
+    let cid = ids[0];
+    const until = async (fn, ms = 60000) => { const t = performance.now(); while (performance.now() - t < ms) { if (fn()) return true; await sleep(20); } return false; };
+    await until(() => ed.conversions.get(cid)?.state === 'running' && ed.conversions.get(cid).progress > 0);
+    const row = document.querySelector(`.ve-media__item[data-media="${cid}"]`);
+    const line = row?.querySelector('.ve-media__conv-line')?.textContent;
+    row?.querySelector('.ve-media__conv-btn')?.click();
+    await until(() => ed.conversions.get(cid)?.state === 'cancelled', 3000);
     await sleep(50);
-    ok('annulation : dialogue fermé, import annulé, aucune copie stockée, projet intact',
-      !ids.length && /Conversion de VID_test_hevc\.mp4/.test(cancelTitle) && !document.querySelector('.ve-dialog[open]') && /import annulé/.test(spy.toasts.at(-1)) && !(await proxiesStored()).length && state(ed) === before,
-      `${cancelTitle} — ${spy.toasts.at(-1)}`);
-    ok('décodeur vérifié gardé en cache après accord', await decoderCached(HEVC_DECODER.files));
+    ok('annulation : sans dialogue, Worker arrêté, aucune copie stockée, média gardé sans copie',
+      /^En cours de conversion · \d+ %/.test(line) && !document.querySelector('.ve-dialog[open]') && !(await proxiesStored()).length && ed.project.media.some((x) => x.id === cid) && !ed.pool.get(cid)?.video
+      && document.querySelector(`.ve-media__item[data-media="${cid}"] .ve-media__conv-line`)?.textContent === 'Conversion annulée', `${line} — ${spy.workers} worker(s)`);
+    ed.mutate('Retirer', (p) => { p.media = p.media.filter((x) => x.id !== cid); });
+    ok('décodeur vérifié gardé en cache après accord', await decoderCached(HEVC_DECODER.files) && !ed.project.media.length);
 
-    // 5. Acceptation : conversion avec progression, sans bloquer l'interface.
+    // 5. Acceptation : conversion en arrière-plan avec progression, sans bloquer l'interface.
     asked = null;
     ed.ui.confirm = async (o) => { asked = o; return true; };
     const progress = [];
-    ed.ui.progress = (o) => { const p = realProgress(o); const upd = p.update; p.update = (v, m) => { progress.push([v, m]); upd(v, m); }; return p; };
+    const offConv = ed.on('conversion', ({ id: cId, state: s }) => { const st = ed.conversions.get(cId); if (st && s === 'running' && st.msg) progress.push([st.progress, st.msg]); });
     let maxGap = 0, last = performance.now();
     const tick = setInterval(() => { const n = performance.now(); maxGap = Math.max(maxGap, n - last); last = n; }, 10);
     spy.reset();
     const t0 = performance.now();
     ids = await ed.importFiles([file]);
+    await until(() => ed.pool.get(ids[0])?.video && !ed.conversions.has(ids[0]));
+    await sleep(100);
     const sec = (performance.now() - t0) / 1000;
     clearInterval(tick);
-    ed.ui.progress = realProgress;
+    offConv();
     const id = ids[0], m = ed.project.media.find((x) => x.id === id), entry = ed.pool.get(id);
     ok('acceptation : décodeur repris du cache (pas de nouvelle question ni requête)', !asked && spy.cdn === 0);
     ok('progression affichée (croissante, « Image n / total »)', progress.length > 0 && progress.every((p, i) => !i || p[0] >= progress[i - 1][0]) && progress.at(-1)[0] === 1 && /Image \d+ \/ \d+/.test(progress.at(-1)[1]), `${progress.length} mises à jour, ${progress.at(-1)?.[1]}`);
-    ok('interface fluide pendant la conversion (décodeur dans un Worker)', maxGap < 250, `pause max ${Math.round(maxGap)} ms`);
+    ok('interface fluide pendant la conversion (décodeur dans un Worker, en arrière-plan)', maxGap < 250, `pause max ${Math.round(maxGap)} ms`);
     ok('média importé : taille, codec et durée de l’original, son conservé', m && m.width === 1920 && m.height === 1080 && /^hev1|^hvc1/.test(m.codec) && m.hasAudio && Math.abs(m.duration - src.samples.reduce((a, s) => Math.max(a, s.pts + s.dur), 0) / 1e6) < 0.01,
       m && `${m.width}×${m.height}, ${m.codec}, ${m.duration.toFixed(3)} s, ${m.fps} i/s, son : ${m.hasAudio} — ${sec.toFixed(2)} s, ${Math.round(src.samples.length / sec)} i/s`);
     const pv = entry?.video?.track;
@@ -224,7 +221,6 @@ export async function phase1() {
   } finally {
     VideoDecoder.isConfigSupported = origSupported;
     ed.ui.confirm = realConfirm;
-    ed.ui.progress = realProgress;
     spy.restore();
   }
   return results;

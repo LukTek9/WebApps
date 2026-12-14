@@ -4,8 +4,9 @@
  * - Décodeur : @hevcjs/core 1.9.2 (licence MIT), deux fichiers figés sur jsDelivr, téléchargés une seule fois
  *   après accord de l'utilisateur (nom + taille), vérifiés par SHA-256 puis gardés dans le Cache Storage
  *   (même cache que les modèles IA). Il tourne dans un Worker (worker.js), sans SharedArrayBuffer.
- * - Import : la vidéo est convertie en copie légère (720p max, H.264 ou VP9/VP8) pour un montage fluide ;
- *   la copie est gardée à côté de l'original (stockage local « <id>.proxy »).
+ * - Import : la vidéo est convertie en arrière-plan (file d'attente, annulable depuis le panneau Médias) en copie
+ *   légère (720p max, H.264 ou VP9/VP8) pour un montage fluide ; la copie est gardée à côté de l'original
+ *   (stockage local « <id>.proxy »). Page fermée pendant une conversion : elle reprend à l'ouverture du projet.
  * - Export : HevcSource relit l'original en pleine qualité.
  * Rien de tout cela n'est chargé quand le navigateur décode le H.265 lui-même.
  */
@@ -114,27 +115,56 @@ export function makeProxy(file, track, bytes, { signal, onProgress } = {}) {
   });
 }
 
+/** Copie légère déjà stockée (« <id>.proxy », écrite seulement une fois complète) ou null. */
+export async function storedProxy(id) {
+  const saved = await store.readMedia({ id: `${id}.proxy`, name: `${id}-proxy`, mime: '' }).catch(() => null);
+  return saved?.size ? saved : null;
+}
+
 let queue = Promise.resolve();
 /**
- * Copie légère d'un média H.265 (appelé par openMedia quand le navigateur ne décode pas le codec) :
- * copie déjà stockée, sinon décodeur (accord) + conversion avec progression et annulation, puis stockage.
- * Une conversion à la fois.
+ * Conversion en arrière-plan de la copie légère d'un média H.265, sans bloquer l'interface.
+ * File d'attente : une conversion à la fois (les autres « en attente »). État dans editor.conversions
+ * (Map mediaId → { name, state: queued | running | cancelled | error, progress, msg, cancel() }),
+ * événement « conversion » { id, state } à chaque changement (progression : au plus toutes les 100 ms).
+ * Fin : copie stockée puis renvoyée (Blob) et état retiré ; annulation ou échec : rejet, état gardé pour l'interface.
  */
-export function hevcProxy(editor, meta, file, track) {
+export function queueProxy(editor, id, file, track) {
+  editor.conversions.get(id)?.cancel();
+  const ctl = new AbortController();
+  const st = { name: file.name, state: 'queued', progress: 0, msg: '', cancel: () => ctl.abort() };
+  editor.conversions.set(id, st);
+  const emit = () => { if (editor.conversions.get(id) === st) editor.emit('conversion', { id, state: st.state }); };
+  emit();
+  let last = 0;
   const run = queue.then(async () => {
-    const key = `${meta.id}.proxy`;
-    const saved = await store.readMedia({ id: key, name: `${meta.id}-proxy`, mime: '' }).catch(() => null);
-    if (saved?.size) return saved;
+    if (ctl.signal.aborted) throw abortError();
+    st.state = 'running';
+    emit();
     const bytes = await loadDecoder(editor.ui.confirm);
-    const ui = editor.ui.progress?.({ title: `Conversion de ${file.name}`, body: 'Copie légère pour un montage fluide ; l’export utilise l’original.' });
-    try {
-      const blob = await makeProxy(file, track, bytes, { signal: ui?.signal, onProgress: ui?.update });
-      await store.storeMedia(key, blob).catch(() => {}); // sinon : reconversion au prochain chargement
-      return blob;
-    } finally { ui?.close(); }
+    const blob = await makeProxy(file, track, bytes, {
+      signal: ctl.signal,
+      onProgress: (p, msg) => {
+        st.progress = p; st.msg = msg;
+        const now = performance.now();
+        if (now - last > 100 || p >= 1) { last = now; emit(); }
+      },
+    });
+    await store.storeMedia(`${id}.proxy`, blob).catch(() => {}); // sinon : reconversion au prochain chargement
+    return blob;
   });
   queue = run.catch(() => {});
-  return run;
+  // Annulée en attente : rejet immédiat, sans attendre son tour dans la file.
+  const aborted = new Promise((_, ko) => ctl.signal.addEventListener('abort', () => ko(abortError()), { once: true }));
+  return Promise.race([run, aborted]).then((blob) => {
+    if (editor.conversions.get(id) === st) editor.conversions.delete(id);
+    return blob;
+  }, (err) => {
+    st.state = err?.name === 'AbortError' ? 'cancelled' : 'error';
+    st.msg = st.state === 'error' ? err.message || String(err) : '';
+    emit();
+    throw err;
+  });
 }
 
 const COLOR = (h) => ({ primaries: h >= 720 ? 'bt709' : 'smpte170m', transfer: 'bt709', matrix: h >= 720 ? 'bt709' : 'smpte170m', fullRange: false });

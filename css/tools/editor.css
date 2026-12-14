@@ -115,6 +115,11 @@
 .ve-media__item.is-missing small { color: var(--color-error); }
 .ve-media__relink { align-self: flex-start; font-size: 0.85em; }
 .ve-media__actions { display: flex; }
+.ve-media__conv-line { grid-column: 1 / -1; font-size: 0.8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ve-ink); }
+.ve-media__conv { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px var(--space-2); }
+.ve-media__conv-bar { width: 100%; height: 6px; accent-color: var(--ve-accent); }
+.ve-media__conv-btn { flex: none; font-size: 0.85em; padding-block: 2px; }
+.ve-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* ---------- Aperçu ---------- */
 .ve-preview { display: flex; flex-direction: column; background: #121110; color: #f3f0ee; }
@@ -130,7 +135,7 @@
 .ve-preview .ve-icon-btn { color: #f3f0ee; }
 .ve-preview .ve-icon-btn:hover:not(:disabled) { background: #2e2b29; border-color: #4a4542; color: #fff; }
 .ve-preview .ve-icon-btn:focus-visible { outline-color: #f3f0ee; }
-.ve-preview__warn { margin: 0; color: #f6d28a; }
+.ve-preview__warn { position: absolute; left: 50%; bottom: var(--space-2); transform: translateX(-50%); max-width: calc(100% - 2 * var(--space-2)); margin: 0; padding: 2px var(--space-2); border-radius: var(--radius-sm); background: rgb(18 17 16 / 0.85); color: #f6d28a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .ve-preview__warn.is-slow { color: #ffb4a8; font-weight: var(--font-weight-medium); }
 
 /* ---------- Inspecteur / bibliothèque ---------- */
@@ -200,6 +205,7 @@
 .ve-clip.is-selected { outline: 2px solid var(--ve-ink); outline-offset: -1px; box-shadow: inset 0 0 0 1px #fff; }
 .ve-clip.is-off { opacity: 0.45; }
 .ve-clip.is-missing { border-style: dashed; border-color: var(--color-error); }
+.ve-clip.is-converting { border-style: dashed; background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--ve-ink) 12%, transparent) 8px 16px); }
 .ve-clip:focus-visible { outline: 3px solid var(--theme-accent); outline-offset: 1px; z-index: 2; }
 .ve-clip::before, .ve-clip::after { content: ""; position: absolute; top: 0; bottom: 0; width: 6px; }
 .ve-clip::before { left: 0; } .ve-clip::after { right: 0; }

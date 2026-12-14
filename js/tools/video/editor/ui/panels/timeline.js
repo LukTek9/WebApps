@@ -87,10 +87,13 @@ export function mountTimeline(el, ed) {
     const sel = ed.selection.has(c.id);
     const fps = ed.project.settings.fps;
     const fx = c.effects.length ? h('span', { class: 've-clip__fx', title: `${c.effects.length} effet(s)` }, 'fx') : null;
+    // Copie légère H.265 en cours de conversion : clip posé, sans image d'aperçu jusqu'à la fin.
+    const converting = track.kind === 'video' && !!entry?.hevc && !entry.video;
     const node = h('div', {
-      class: `ve-clip ve-clip--${track.kind}${c.generator ? ' ve-clip--gen' : ''}${sel ? ' is-selected' : ''}${!c.enabled ? ' is-off' : ''}${ed.missing.has(c.mediaId) ? ' is-missing' : ''}`,
+      class: `ve-clip ve-clip--${track.kind}${c.generator ? ' ve-clip--gen' : ''}${sel ? ' is-selected' : ''}${!c.enabled ? ' is-off' : ''}${ed.missing.has(c.mediaId) ? ' is-missing' : ''}${converting ? ' is-converting' : ''}`,
       tabindex: '0', role: 'button', 'aria-pressed': String(sel), dataset: { clip: c.id },
-      'aria-label': `${c.name}, piste ${track.name}, début ${timecode(c.start, fps)}, durée ${timecode(clipDuration(c), fps)}${c.speed !== 1 ? `, vitesse ×${c.speed}` : ''}`,
+      'aria-label': `${c.name}, piste ${track.name}, début ${timecode(c.start, fps)}, durée ${timecode(clipDuration(c), fps)}${c.speed !== 1 ? `, vitesse ×${c.speed}` : ''}${converting ? ', en cours de conversion' : ''}`,
+      title: converting ? 'En cours de conversion : image visible à la fin' : undefined,
       style: { left: `${xOf(c.start)}px`, width: `${Math.max(2, xOf(clipDuration(c)))}px` },
     }, h('span', { class: 've-clip__name' }, c.name), fx, c.speed !== 1 ? h('span', { class: 've-clip__fx' }, `×${c.speed}`) : null);
     if (track.kind === 'video' && entry?.thumb) node.style.setProperty('--thumb', `url("${entry.thumb}")`);
