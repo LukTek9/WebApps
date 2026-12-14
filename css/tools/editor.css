@@ -130,7 +130,7 @@
 .ve-preview .ve-icon-btn { color: #f3f0ee; }
 .ve-preview .ve-icon-btn:hover:not(:disabled) { background: #2e2b29; border-color: #4a4542; color: #fff; }
 .ve-preview .ve-icon-btn:focus-visible { outline-color: #f3f0ee; }
-.ve-preview__warn { margin: 0; color: #f6d28a; }
+.ve-preview__warn { position: absolute; left: 50%; bottom: var(--space-2); transform: translateX(-50%); max-width: calc(100% - 2 * var(--space-2)); margin: 0; padding: 2px var(--space-2); border-radius: var(--radius-sm); background: rgb(18 17 16 / 0.85); color: #f6d28a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .ve-preview__warn.is-slow { color: #ffb4a8; font-weight: var(--font-weight-medium); }
 
 /* ---------- Inspecteur / bibliothèque ---------- */
