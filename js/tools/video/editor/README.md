@@ -264,8 +264,14 @@ Si WebCodecs décode le H.265 (Edge/Chrome avec matériel), rien ne change. Sino
    jsDelivr, version figée. Téléchargé après accord (nom + taille), vérifié par SHA-256 (`HEVC_DECODER` dans
    `engine/hevc/index.js`), gardé dans le cache `vedit-models-v1`. Changer de version = nouvelles empreintes.
 2. Conversion dans un Worker (`engine/hevc/worker.js`, sans SharedArrayBuffer) en copie légère : petit côté 720 px
-   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; Main/High en dernier : images B sous Firefox), mêmes instants d'image. Progression, temps restant, annulation.
-3. La copie est stockée à côté de l'original (`<id>.proxy`) : la reprise du projet ne reconvertit pas.
+   max, H.264 Baseline en MP4 (sinon VP9/VP8 en WebM ; Main/High en dernier : images B sous Firefox), mêmes instants d'image.
+   En arrière-plan, sans dialogue : le média entre tout de suite dans le projet et le panneau Médias affiche
+   « En cours de conversion » (progression, temps restant, Annuler) ; une conversion à la fois, les autres
+   « En attente » (`queueProxy`, état dans `editor.conversions`, événement `conversion`). Ses clips se posent
+   aussitôt (hachurés sur la timeline) : son et export depuis l'original, pas d'image d'aperçu avant la fin.
+   Annuler arrête le Worker et garde le média sans copie (bouton « Convertir » pour relancer).
+3. La copie est stockée à côté de l'original (`<id>.proxy`, écrite une fois complète) : la reprise du projet ne
+   reconvertit pas ; page fermée pendant une conversion : elle reprend seule à la réouverture.
 4. L'aperçu, les modules et la timeline utilisent la copie (`pool.get(id).video`) ; `pool.get(id).hevc` garde
    l'original. L'export relit l'original en pleine qualité (`HevcSource`) ; en cas d'échec, il exporte depuis la
    copie et l'indique dans ses avertissements.

@@ -10,7 +10,7 @@ import { Registry } from './registry.js';
 import {
   createProject, normalizeProject, findClip, findMedia, clipEnd, clearRange, makeClip, timelineDuration, snapFrame,
 } from './project.js';
-import { openMedia, thumbnail, peaks } from '../engine/media.js';
+import { openMedia, openProxy, thumbnail, peaks } from '../engine/media.js';
 import { AudioPlayer } from '../engine/audio.js';
 import { Player, measureScreenHz } from '../engine/player.js';
 import * as store from '../storage/persist.js';
@@ -25,6 +25,7 @@ export class Editor extends Emitter {
     this.time = 0;
     this.pool = new Map();        // mediaId → { file, info, video, image, audio, thumb, peaks }
     this.missing = new Set();     // médias introuvables (à relier)
+    this.conversions = new Map(); // mediaId → conversion en arrière-plan (voir convert)
     this.audio = new AudioPlayer(this);
     this.player = new Player(this);
     this.compositor = null;       // aperçu (fourni par le panneau Aperçu)
@@ -147,14 +148,53 @@ export class Editor extends Emitter {
   /* ---------- Médias ---------- */
 
   async #load(meta, file) {
-    const hevcProxy = (track) => import('../engine/hevc/index.js').then((m) => m.hevcProxy(this, meta, file, track));
+    // H.265 non décodé ici : copie déjà stockée, sinon accord pour le décodeur puis conversion en arrière-plan.
+    const hevcProxy = async () => {
+      const m = await import('../engine/hevc/index.js');
+      const saved = await m.storedProxy(meta.id);
+      if (saved) return saved;
+      await m.loadDecoder(this.ui.confirm);
+      return null;
+    };
     const src = await openMedia(file, this.project.settings.sampleRate, { hevcProxy });
     const entry = { file, ...src, thumb: '', peaks: src.audio ? peaks(src.audio) : null };
     this.pool.set(meta.id, entry);
     this.missing.delete(meta.id);
     entry.thumb = await thumbnail(src).catch(() => '');
     this.emit('media');
+    if (entry.hevc && !entry.video) this.convert(meta.id);
     return entry;
+  }
+
+  /**
+   * Copie légère d'un média H.265 en arrière-plan (file d'attente, voir engine/hevc/) : le montage continue ;
+   * ses clips restent posables, sans image d'aperçu (son et export depuis l'original) jusqu'à la fin.
+   * Annulation : média gardé sans copie (« Convertir » le relance). Renvoie une promesse (true si prête).
+   */
+  async convert(id) {
+    const entry = this.pool.get(id);
+    if (!entry?.hevc || entry.video) return false;
+    const m = await import('../engine/hevc/index.js');
+    try {
+      const blob = await m.queueProxy(this, id, entry.hevc.file, entry.hevc.track);
+      const video = await openProxy(blob);
+      if (this.pool.get(id) !== entry) { video.close(); return false; } // projet rouvert entre-temps
+      entry.video = video;
+      entry.thumb = await thumbnail(entry).catch(() => '');
+      this.emit('media');
+      this.player.requestRender();
+      return true;
+    } catch (err) {
+      if (!isAbort(err) && this.pool.get(id) === entry) this.ui.toast(`${entry.hevc.file.name} : ${err.message || err}`, 'error');
+      this.emit('media');
+      return false;
+    }
+  }
+
+  /** Arrête toutes les conversions (Workers terminés) et oublie leur état. */
+  #stopConversions() {
+    for (const c of this.conversions.values()) c.cancel();
+    this.conversions.clear();
   }
 
   /** Importe des fichiers : analyse, copie locale, ajout au projet. Renvoie les ids des médias. */
@@ -245,6 +285,7 @@ export class Editor extends Emitter {
   /** Charge un projet (objet déjà normalisé) et ses médias depuis le stockage local. */
   async open(project, { resetHistory = true } = {}) {
     this.player.stop(false);
+    this.#stopConversions();
     for (const e of this.pool.values()) e.video?.close();
     this.pool.clear();
     this.missing.clear();
@@ -286,6 +327,7 @@ export class Editor extends Emitter {
     this.autosave.flush();
     this.player.stop(false);
     this.audio.close();
+    this.#stopConversions();
     for (const e of this.pool.values()) e.video?.close();
     this.pool.clear();
     this.compositor?.dispose();

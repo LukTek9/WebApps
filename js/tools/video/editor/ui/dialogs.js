@@ -38,22 +38,6 @@ export function confirmDialog(root, { title, body, ok = 'Confirmer', cancel = 'A
   });
 }
 
-/** Tâche longue : barre de progression + Annuler (ou Échap). Renvoie { signal, update(p, msg), close() }. */
-export function progressDialog(root, { title, body }) {
-  const ctrl = new AbortController();
-  const bar = h('progress', { max: '1', value: '0', 'aria-label': title });
-  const status = h('p', { class: 've-dialog__note', role: 'status', 'aria-live': 'polite' }, 'Préparation…');
-  const d = dialog(root, title, body ? h('p', { class: 've-dialog__text' }, body) : null, bar, status,
-    actions(btn('Annuler', 'btn-secondary', () => ctrl.abort())));
-  d.addEventListener('cancel', (e) => { e.preventDefault(); ctrl.abort(); });
-  ctrl.signal.addEventListener('abort', () => { status.textContent = 'Annulation…'; });
-  return {
-    signal: ctrl.signal,
-    update: (p, msg) => { bar.value = p; if (msg && !ctrl.signal.aborted) status.textContent = msg; },
-    close: () => d.close(),
-  };
-}
-
 const PRESETS = [
   ['1920×1080 (16:9)', 1920, 1080], ['3840×2160 (4K)', 3840, 2160], ['1280×720', 1280, 720],
   ['1080×1920 (vertical)', 1080, 1920], ['1080×1080 (carré)', 1080, 1080],
