@@ -351,7 +351,6 @@ export const tools = [
   },
   {
     id: 'video-converter',
-    featured: 7, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Convertisseur Vidéo local",
     category: 'video',
     icon: 'film',
@@ -459,6 +458,7 @@ export const tools = [
   },
   {
     id: 'video-editor',
+    featured: 7, // « Outils phares » de l'accueil (ordre d'affichage)
     name: "Montage vidéo",
     category: 'video',
     icon: 'clapperboard',
