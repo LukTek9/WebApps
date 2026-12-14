@@ -9,6 +9,7 @@ import { timelineDuration } from '../core/project.js';
 import { Mp4Muxer } from './mux-mp4.js';
 import { WebmMuxer } from './mux-webm.js';
 import { encodeWav, GifWriter, ZipWriter } from './formats.js';
+import { avcCandidates } from './codecs.js';
 import { abortError } from '../core/util.js';
 
 export const FORMATS = {
@@ -22,27 +23,68 @@ export const FORMATS = {
   jpeg: { label: 'Images JPG (ZIP)', ext: 'zip', kind: 'images' },
 };
 
-const QUALITY = { high: 0.2, medium: 0.1, low: 0.05 }; // bits par pixel et par image
+/** Débit visé à 1080p 30 i/s (bit/s), adapté à la taille et à la fréquence : exposants < 1, les grandes images et les hautes fréquences se compressent mieux. */
+const QUALITY = { high: 20e6, medium: 12e6, low: 6e6 };
+export const videoBitrate = (w, h, fps, quality) => Math.round((QUALITY[quality] || QUALITY.medium) * ((w * h) / (1920 * 1080)) ** 0.75 * (fps / 30) ** 0.6);
+/**
+ * Surcoût de débit des encodeurs de secours pour garder la qualité de l'encodeur préféré (mesuré en PSNR sur Chrome/Edge, Intel UHD) :
+ * H.264 logiciel (OpenH264, Baseline seulement) ≈ 2,25× le H.264 matériel ; VP8 ≈ 1,4× le VP9.
+ */
+const BOOST = { avcSoftware: 2.25, vp8: 1.4 };
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
-
-/** Niveaux H.264 : [idc, macroblocs max par image, macroblocs max par seconde]. */
-const AVC_LEVELS = [[0x1f, 3600, 108000], [0x28, 8192, 245760], [0x2a, 8704, 522240], [0x33, 36864, 983040], [0x34, 36864, 2073600], [0x3c, 139264, 4177920], [0x3d, 139264, 8355840], [0x3e, 139264, 16711680]];
-
-function avcCandidates(w, h, fps) {
-  const mb = Math.ceil(w / 16) * Math.ceil(h / 16);
-  const levels = AVC_LEVELS.filter(([, f, s]) => mb <= f && mb * fps <= s).map(([l]) => l.toString(16).padStart(2, '0'));
-  return ['6400', '4d00', '42e0'].flatMap((p) => levels.map((l) => `avc1.${p}${l}`));
-}
 
 async function supported(cfg, Enc = VideoEncoder) {
   try { return (await Enc.isConfigSupported(cfg)).supported; } catch { return false; }
 }
 
-async function pickVideo(format, width, height, fps, bitrate) {
-  const cands = format === 'mp4' ? avcCandidates(width, height, fps) : ['vp09.00.41.08', 'vp09.00.51.08', 'vp09.00.61.08', 'vp8'];
-  for (const codec of cands) {
-    const cfg = { codec, width, height, bitrate, framerate: fps, latencyMode: 'quality', ...(format === 'mp4' ? { avc: { format: 'avc' } } : {}) };
-    if (await supported(cfg)) return cfg;
+/** Configurations VideoEncoder possibles, de la préférée à la dernière solution de secours ; `fallback` : avertissement à afficher si elle est retenue. */
+export function videoEncoderConfigs(format, w, h, fps, quality) {
+  const base = videoBitrate(w, h, fps, quality);
+  const cfg = (codec, hardwareAcceleration, bitrate) => ({ codec, width: w, height: h, bitrate, framerate: fps, latencyMode: 'quality', hardwareAcceleration, ...(format === 'mp4' ? { avc: { format: 'avc' } } : {}) });
+  const mbps = (b) => `${(b / 1e6).toFixed(1).replace('.', ',')} Mbit/s`;
+  if (format === 'mp4') {
+    const soft = Math.round(base * BOOST.avcSoftware);
+    const softNote = `Pas d’encodeur H.264 matériel utilisable : encodeur logiciel, débit porté à ${mbps(soft)} (au lieu de ${mbps(base)}) pour garder la qualité.`;
+    return [
+      ...avcCandidates(w, h, fps, undefined, base).map((c) => ({ label: 'H.264 matériel', config: cfg(c, 'prefer-hardware', base) })),
+      ...avcCandidates(w, h, fps, undefined, soft).map((c) => ({ label: 'H.264 logiciel', fallback: softNote, config: cfg(c, 'prefer-software', soft) })),
+      // Navigateur qui ignore la préférence matérielle : encodeur inconnu, on suppose le moins efficace.
+      ...avcCandidates(w, h, fps, undefined, soft).map((c) => ({ label: 'H.264', fallback: softNote, config: cfg(c, 'no-preference', soft) })),
+    ];
+  }
+  const vp9 = ['vp09.00.41.08', 'vp09.00.51.08', 'vp09.00.61.08'];
+  const vp8 = Math.round(base * BOOST.vp8);
+  return [
+    ...vp9.map((c) => ({ label: 'VP9 matériel', config: cfg(c, 'prefer-hardware', base) })),
+    ...vp9.map((c) => ({ label: 'VP9 logiciel', fallback: 'Pas d’encodeur VP9 matériel utilisable : encodeur logiciel (même qualité, export plus lent).', config: cfg(c, 'prefer-software', base) })),
+    ...vp9.map((c) => ({ label: 'VP9', config: cfg(c, 'no-preference', base) })),
+    { label: 'VP8', fallback: `VP9 indisponible : vidéo encodée en VP8, débit porté à ${mbps(vp8)} pour garder la qualité.`, config: cfg('vp8', 'no-preference', vp8) },
+  ];
+}
+
+/** Essai réel d'une image : un encodeur annoncé « pris en charge » peut échouer à l'ouverture (matériel occupé, pilote). */
+async function works(config) {
+  let out = false, err = null;
+  const enc = new VideoEncoder({ output: () => { out = true; }, error: (e) => { err = e; } });
+  try {
+    enc.configure(config);
+    const c = new OffscreenCanvas(config.width, config.height);
+    c.getContext('2d').fillRect(0, 0, 1, 1); // un canvas sans contexte ne donne pas d'image
+    const f = new VideoFrame(c, { timestamp: 0 });
+    enc.encode(f, { keyFrame: true });
+    f.close();
+    await enc.flush();
+  } catch (e) { err = e; } finally { if (enc.state !== 'closed') enc.close(); }
+  return out && !err;
+}
+
+/** Premier encodeur utilisable : { label, config, fallback?, skipped (encodeurs annoncés mais en échec) }, ou null. */
+async function pickVideo(format, width, height, fps, quality, probe = true) {
+  const skipped = [];
+  for (const c of videoEncoderConfigs(format, width, height, fps, quality)) {
+    if (!(await supported(c.config))) continue;
+    if (!probe || await works(c.config)) return { ...c, skipped };
+    skipped.push(c.label);
   }
   return null;
 }
@@ -55,8 +97,8 @@ export async function capabilities() {
   const has = typeof VideoEncoder !== 'undefined';
   const audio = async (codec) => typeof AudioEncoder !== 'undefined' && supported({ codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }, AudioEncoder);
   return {
-    mp4: has && !!(await pickVideo('mp4', 1280, 720, 30, 4e6)),
-    webm: has && !!(await pickVideo('webm', 1280, 720, 30, 4e6)),
+    mp4: has && !!(await pickVideo('mp4', 1280, 720, 30, 'medium', false)),
+    webm: has && !!(await pickVideo('webm', 1280, 720, 30, 'medium', false)),
     wav: true,
     m4a: await audio('mp4a.40.2'),
     mp3: true, // WebCodecs si possible, sinon lamejs chargé à la demande
@@ -179,9 +221,12 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
     }
 
     // Vidéo : MP4 ou WebM
-    const bitrate = Math.round(W * H * fps * (QUALITY[opts.quality] || QUALITY.medium));
-    const vcfg = await pickVideo(opts.format, W, H, fps, bitrate);
-    if (!vcfg) throw new Error(`Encodage ${fmt.label} en ${W}×${H} à ${fps} i/s non pris en charge par ce navigateur.`);
+    onProgress(0, 'Choix de l’encodeur…');
+    const picked = await pickVideo(opts.format, W, H, fps, opts.quality);
+    if (!picked) throw new Error(`Encodage ${fmt.label} en ${W}×${H} à ${fps} i/s non pris en charge par ce navigateur.`);
+    const vcfg = picked.config;
+    if (picked.skipped.length) warnings.push(`Encodeur ${[...new Set(picked.skipped)].join(', ')} en échec à l’ouverture : remplacé par ${picked.label}.`);
+    if (picked.fallback) warnings.push(picked.fallback);
     let acodec = AUDIO_CODECS[opts.format];
     const hasAudio = project.clips.some((c) => env.pool.get(c.mediaId)?.audio && project.tracks.find((t) => t.id === c.trackId)?.kind === 'audio');
     let audioOk = hasAudio && await audioSupported(acodec);
@@ -213,7 +258,7 @@ export async function exportTimeline(env, opts, onProgress = () => {}, signal) {
         encoder.encode(frame, { keyFrame: i % gop === 0 });
         frame.close();
         await drain(encoder, 6);
-        onProgress((i + 1) / total, `Image ${i + 1} / ${total}`);
+        onProgress((i + 1) / total, `Image ${i + 1} / ${total} · ${picked.label}${picked.fallback ? ' (secours)' : ''}`);
       }
       await encoder.flush();
       if (fail) throw fail;
