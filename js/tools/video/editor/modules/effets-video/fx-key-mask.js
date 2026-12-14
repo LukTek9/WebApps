@@ -1,4 +1,8 @@
-/** Incrustation (chroma key, luma key) et masques. */
+/**
+ * Incrustation (chroma key, luma key) et masques.
+ * Masques : déclarés au moteur (api.mask) → clip.masks (détourage) et fx.masks (effet limité à une zone), réglés dans
+ * l'inspecteur. Les anciens effets « Masque … » restent rendus pour les projets existants (cachés de la bibliothèque).
+ */
 import { R, S, C, K } from './params.js';
 import { PM, MASK_TAIL } from './glsl.js';
 
@@ -49,7 +53,7 @@ void main() {
   const ROT = 'vec2 rotP(vec2 p, float deg) { float a = radians(deg), c = cos(a), s = sin(a); return vec2(c * p.x + s * p.y, -s * p.x + c * p.y); }';
 
   api.effect({
-    id: 'masque-rectangle', name: 'Masque rectangle', category: 'Masque',
+    id: 'masque-rectangle', name: 'Masque rectangle (ancien effet)', category: 'Masque', hidden: true,
     params: [R('cx', 'Centre X (%)', -50, 150, 50, 0.1), R('cy', 'Centre Y (%)', -50, 150, 50, 0.1), R('w', 'Largeur (%)', 0, 200, 50, 0.1), R('h', 'Hauteur (%)', 0, 200, 50, 0.1),
       R('rotation', 'Rotation (°)', -180, 180, 0, 0.5), R('round', 'Coins arrondis (%)', 0, 100, 0, 0.5), ...maskCommon()],
     shader: `${ROT}${MASK_TAIL}
@@ -63,7 +67,7 @@ void main() {
   });
 
   api.effect({
-    id: 'masque-ellipse', name: 'Masque ellipse', category: 'Masque',
+    id: 'masque-ellipse', name: 'Masque ellipse (ancien effet)', category: 'Masque', hidden: true,
     params: [R('cx', 'Centre X (%)', -50, 150, 50, 0.1), R('cy', 'Centre Y (%)', -50, 150, 50, 0.1), R('w', 'Largeur (%)', 0, 200, 50, 0.1), R('h', 'Hauteur (%)', 0, 200, 50, 0.1),
       R('rotation', 'Rotation (°)', -180, 180, 0, 0.5), ...maskCommon()],
     shader: `${ROT}${MASK_TAIL}
@@ -79,20 +83,72 @@ void main() {
   const pts = [];
   for (let i = 0; i < 8; i++) {
     const [x, y] = octagon(i);
-    pts.push(R(`p${i + 1}x`, `Point ${i + 1} X (%)`, -50, 150, x, 0.1), R(`p${i + 1}y`, `Point ${i + 1} Y (%)`, -50, 150, y, 0.1));
+    // Points au-delà du nombre choisi masqués ; tous rangés dans un bloc repliable.
+    const more = (v) => i >= Number(v.count);
+    pts.push(...[R(`p${i + 1}x`, `Point ${i + 1} X (%)`, -50, 150, x, 0.1), R(`p${i + 1}y`, `Point ${i + 1} Y (%)`, -50, 150, y, 0.1)].map((p) => ({ ...p, group: 'Points', hidden: more })));
   }
   api.effect({
-    id: 'masque-polygone', name: 'Masque polygone / courbe', category: 'Masque',
+    id: 'masque-polygone', name: 'Masque polygone / courbe (ancien effet)', category: 'Masque', hidden: true,
     params: [R('count', 'Nombre de points', 3, 8, 8, 1), R('curve', 'Courbure', 0, 1, 0), ...maskCommon(), ...pts],
-    shader: `${MASK_TAIL}
+    shader: `${MASK_TAIL}${POLY}
+void main() { applyMask(polyDist(v_uv)); }`,
+  });
+
+  /* ---------- Masques du moteur (clip.masks, fx.masks) : mêmes réglages, distances exactes ---------- */
+  const COVER = `
+float cover(float d) {
+  float w = max(u_feather * 0.01 * u_res.y, 0.75);
+  return 1.0 - smoothstep(-w, w, d - u_expand * 0.01 * u_res.y);
+}`;
+  const edge = [R('feather', 'Adoucissement (% de la hauteur)', 0, 30, 0, 0.1), R('expand', 'Expansion (% de la hauteur)', -50, 50, 0, 0.1)];
+  const box = [R('cx', 'Centre X (%)', -50, 150, 50, 0.1), R('cy', 'Centre Y (%)', -50, 150, 50, 0.1), R('w', 'Largeur (%)', 0, 200, 50, 0.1), R('h', 'Hauteur (%)', 0, 200, 50, 0.1), R('rotation', 'Rotation (°)', -180, 180, 0, 0.5)];
+  api.mask({
+    id: 'rectangle', name: 'Rectangle (arrondi, pivoté)', params: [...box, R('round', 'Coins arrondis (%)', 0, 100, 0, 0.5), ...edge],
+    glsl: `${ROT}${COVER}
+float mask(vec2 uv) {
+  vec2 p = rotP((uv - vec2(u_cx * 0.01, 1.0 - u_cy * 0.01)) * u_res, u_rotation);
+  vec2 b = vec2(u_w, u_h) * 0.01 * u_res * 0.5;
+  float r = u_round * 0.01 * min(b.x, b.y);
+  vec2 q = abs(p) - b + r;
+  return cover(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r);
+}`,
+  });
+  api.mask({
+    id: 'ellipse', name: 'Ellipse (pivotée)', params: [...box, ...edge],
+    // Distance exacte au bord (point le plus proche, itérations) : adoucissement régulier tout autour.
+    glsl: `${ROT}${COVER}
+float sdEllipse(vec2 p, vec2 ab) {
+  vec2 q = abs(p), t = vec2(0.70710678);
+  vec2 k = vec2(ab.x * ab.x - ab.y * ab.y, ab.y * ab.y - ab.x * ab.x) / ab;
+  for (int i = 0; i < 6; i++) {
+    vec2 e = k * t * t * t, r = ab * t - e, qq = q - e;
+    t = clamp((qq * length(r) / max(length(qq), 1e-6) + e) / ab, 0.0, 1.0);
+    t /= max(length(t), 1e-6);
+  }
+  return length(ab * t - q) * (dot(q / ab, q / ab) < 1.0 ? -1.0 : 1.0);
+}
+float mask(vec2 uv) {
+  vec2 p = rotP((uv - vec2(u_cx * 0.01, 1.0 - u_cy * 0.01)) * u_res, u_rotation);
+  return cover(sdEllipse(p, max(vec2(u_w, u_h) * 0.01 * u_res * 0.5, vec2(0.5))));
+}`,
+  });
+  api.mask({
+    id: 'polygone', name: 'Polygone / courbe', params: [R('count', 'Nombre de points', 3, 8, 8, 1), R('curve', 'Courbure', 0, 1, 0), ...edge, ...pts],
+    glsl: `${COVER}${POLY}
+float mask(vec2 uv) { return cover(polyDist(uv)); }`,
+  });
+}
+
+/** Polygone jusqu'à 8 points (« % » depuis le haut à gauche) : distance signée en pixels, négative dedans. */
+const POLY = `
 float segDist(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0)); }
-void main() {
+float polyDist(vec2 uv) {
   vec2 P[8];
   P[0] = vec2(u_p1x, u_p1y); P[1] = vec2(u_p2x, u_p2y); P[2] = vec2(u_p3x, u_p3y); P[3] = vec2(u_p4x, u_p4y);
   P[4] = vec2(u_p5x, u_p5y); P[5] = vec2(u_p6x, u_p6y); P[6] = vec2(u_p7x, u_p7y); P[7] = vec2(u_p8x, u_p8y);
   int n = int(u_count + 0.5);
   for (int i = 0; i < 8; i++) P[i] = vec2(P[i].x * 0.01, 1.0 - P[i].y * 0.01) * u_res;
-  vec2 p = v_uv * u_res;
+  vec2 p = uv * u_res;
   float dmin = 1e9; bool inside = false;
   for (int i = 0; i < 8; i++) {
     if (i >= n) break;
@@ -107,7 +163,5 @@ void main() {
       a = b;
     }
   }
-  applyMask(inside ? -dmin : dmin);
-}`,
-  });
-}
+  return inside ? -dmin : dmin;
+}`;

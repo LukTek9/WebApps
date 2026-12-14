@@ -1,10 +1,11 @@
 /** Transformation, perspective, flous. */
 import { R, S, C, centerParams } from './params.js';
-import { PM, GBLUR } from './glsl.js';
+import { PM, GBLUR, CONTENT } from './glsl.js';
 
 export function registerGeometry(api) {
   api.effect({
-    id: 'transformer', name: 'Transformer (position, échelle, rotation, ancrage, recadrage)', category: 'Transformation',
+    // Repère de l'image (u_content) ; l'image transformée peut sortir dans les bandes noires du projet.
+    id: 'transformer', name: 'Transformer (position, échelle, rotation, ancrage, recadrage)', category: 'Transformation', canvas: 'project',
     params: [
       R('posX', 'Position X (%)', -150, 150, 0, 0.1), R('posY', 'Position Y (%)', -150, 150, 0, 0.1),
       R('scale', 'Échelle', 0, 5, 1), R('rotation', 'Rotation (°)', -360, 360, 0, 0.1),
@@ -13,31 +14,31 @@ export function registerGeometry(api) {
       R('cropL', 'Recadrer à gauche (%)', 0, 100, 0, 0.1), R('cropR', 'Recadrer à droite (%)', 0, 100, 0, 0.1),
       R('cropT', 'Recadrer en haut (%)', 0, 100, 0, 0.1), R('cropB', 'Recadrer en bas (%)', 0, 100, 0, 0.1),
     ],
-    shader: `${PM}
+    shader: `${PM}${CONTENT}
 void main() {
-  vec2 a = vec2(u_anchorX * 0.01, 1.0 - u_anchorY * 0.01);
-  vec2 p = (v_uv - a) * u_res - vec2(u_posX, -u_posY) * 0.01 * u_res;
+  vec2 R = imgRes(), a = vec2(u_anchorX * 0.01, 1.0 - u_anchorY * 0.01);
+  vec2 p = (toImg(v_uv) - a) * R - vec2(u_posX, -u_posY) * 0.01 * R;
   float th = radians(-u_rotation), c = cos(th), s = sin(th);
   p = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / max(u_scale, 1e-4);
-  vec2 uv = a + p / u_res;
+  vec2 uv = a + p / R;
   bool out0 = uv.x < u_cropL * 0.01 || uv.x > 1.0 - u_cropR * 0.01 || uv.y < u_cropB * 0.01 || uv.y > 1.0 - u_cropT * 0.01
     || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0;
   if (u_flipH > 0.5) uv.x = 1.0 - uv.x;
   if (u_flipV > 0.5) uv.y = 1.0 - uv.y;
-  vec4 col = texture(u_src, clamp(uv, 0.0, 1.0));
+  vec4 col = imgTex(uv);
   outColor = out0 ? vec4(col.rgb, 0.0) : col;
 }`,
   });
 
   api.effect({
-    id: 'coins', name: 'Perspective (4 coins)', category: 'Transformation',
+    id: 'coins', name: 'Perspective (4 coins)', category: 'Transformation', canvas: 'project',
     params: [
       R('c1x', 'Haut gauche X (%)', -100, 100, 0, 0.1), R('c1y', 'Haut gauche Y (%)', -100, 100, 0, 0.1),
       R('c2x', 'Haut droite X (%)', -100, 100, 0, 0.1), R('c2y', 'Haut droite Y (%)', -100, 100, 0, 0.1),
       R('c3x', 'Bas droite X (%)', -100, 100, 0, 0.1), R('c3y', 'Bas droite Y (%)', -100, 100, 0, 0.1),
       R('c4x', 'Bas gauche X (%)', -100, 100, 0, 0.1), R('c4y', 'Bas gauche Y (%)', -100, 100, 0, 0.1),
     ],
-    shader: `
+    shader: `${CONTENT}
 void main() {
   // Coins du quadrilatère (repère GL), décalés depuis le cadre ; Y des paramètres vers le bas.
   vec2 q0 = vec2(0.0, 0.0) + vec2(u_c4x, -u_c4y) * 0.01;
@@ -46,15 +47,15 @@ void main() {
   vec2 q3 = vec2(0.0, 1.0) + vec2(u_c1x, -u_c1y) * 0.01;
   vec2 d1 = q1 - q2, d2 = q3 - q2, d3 = q0 - q1 + q2 - q3;
   float den = d1.x * d2.y - d1.y * d2.x;
-  if (abs(den) < 1e-6) { outColor = texture(u_src, v_uv); return; }
+  if (abs(den) < 1e-6) { outColor = img(toImg(v_uv)); return; }
   float g = (d3.x * d2.y - d3.y * d2.x) / den;
   float h = (d1.x * d3.y - d1.y * d3.x) / den;
   mat3 M = mat3(q1.x - q0.x + g * q1.x, q1.y - q0.y + g * q1.y, g,
                 q3.x - q0.x + h * q3.x, q3.y - q0.y + h * q3.y, h,
                 q0.x, q0.y, 1.0);
-  vec3 s = inverse(M) * vec3(v_uv, 1.0);
+  vec3 s = inverse(M) * vec3(toImg(v_uv), 1.0);
   vec2 uv = s.xy / s.z;
-  vec4 col = texture(u_src, clamp(uv, 0.0, 1.0));
+  vec4 col = imgTex(uv);
   bool out0 = s.z <= 0.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0;
   outColor = out0 ? vec4(col.rgb, 0.0) : col;
 }`,

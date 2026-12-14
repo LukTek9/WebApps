@@ -30,15 +30,11 @@ vec4 finish(vec4 src, vec3 graded) {
 }
 `;
 
-const range = (key, label, min, max, def, step = 0.01) => ({ key, label, type: 'range', min, max, step, default: def });
+const range = (key, label, min, max, def, step = 0.01, group) => ({ key, label, type: 'range', min, max, step, default: def, ...(group && { group }) });
 
 /** Roue : r, g, b (teinte) + maître. */
-const wheel = (p, label, amp) => [
-  range(`${p}M`, `${label} : maître`, -amp, amp, 0, 0.005),
-  range(`${p}R`, `${label} : rouge`, -amp, amp, 0, 0.005),
-  range(`${p}G`, `${label} : vert`, -amp, amp, 0, 0.005),
-  range(`${p}B`, `${label} : bleu`, -amp, amp, 0, 0.005),
-];
+const wheel = (p, label, amp) => [['M', 'maître'], ['R', 'rouge'], ['G', 'vert'], ['B', 'bleu']]
+  .map(([c, n]) => range(`${p}${c}`, `${label} : ${n}`, -amp, amp, 0, 0.005, `Roue ${label}`));
 
 /** Amplitude maximale (puck au bord) de chaque roue, partagée avec le panneau. */
 export const WHEELS = { lift: { label: 'Lift', amp: 0.3 }, gam: { label: 'Gamma', amp: 0.5 }, gain: { label: 'Gain', amp: 0.5 }, off: { label: 'Offset', amp: 0.15 } };
@@ -93,7 +89,7 @@ export const COURBES = {
   name: 'Courbes RVB',
   category: 'Couleur',
   params: [
-    ...CURVES.flatMap(([c, name]) => CURVE_XS.map((x, i) => range(`${c}${i}`, `${name} ${i + 1}`, 0, 1, x, 0.005))),
+    ...CURVES.flatMap(([c, name]) => CURVE_XS.map((x, i) => range(`${c}${i}`, `${name} ${i + 1}`, 0, 1, x, 0.005, `Courbe ${name.toLowerCase()}`))),
     SPLIT,
   ],
   shader: `${COMMON}
@@ -125,7 +121,7 @@ export const TEINTE_VS = {
   name: 'Courbes teinte',
   category: 'Couleur',
   params: [
-    ...HUE_CURVES.flatMap(([c, name, lo, hi, def]) => HUE_NAMES.map((n, i) => range(`${c}${i}`, `${name} : ${n}`, lo, hi, def, 0.005))),
+    ...HUE_CURVES.flatMap(([c, name, lo, hi, def]) => HUE_NAMES.map((n, i) => range(`${c}${i}`, `${name} : ${n}`, lo, hi, def, 0.005, name))),
     SPLIT,
   ],
   shader: `${COMMON}
@@ -157,21 +153,28 @@ export const SECONDAIRE = {
   name: 'Sélection secondaire',
   category: 'Couleur',
   params: [
-    { key: 'qOn', label: 'Qualificateur actif', type: 'checkbox', default: true },
-    range('hueC', 'Teinte : centre (°)', 0, 360, 0, 1), range('hueW', 'Teinte : largeur (°)', 0, 360, 360, 1), range('hueS', 'Teinte : douceur (°)', 0, 90, 10, 1),
-    range('satLo', 'Saturation : min', 0, 1, 0), range('satHi', 'Saturation : max', 0, 1, 1), range('satS', 'Saturation : douceur', 0, 0.5, 0.05),
-    range('lumLo', 'Luminance : min', 0, 1, 0), range('lumHi', 'Luminance : max', 0, 1, 1), range('lumS', 'Luminance : douceur', 0, 0.5, 0.05),
-    { key: 'qInv', label: 'Inverser la sélection', type: 'checkbox', default: false },
-    { key: 'shape', label: 'Fenêtre', type: 'select', options: SHAPES, default: 'none' },
-    range('wx', 'Fenêtre : centre X', 0, 1, 0.5), range('wy', 'Fenêtre : centre Y', 0, 1, 0.5),
-    range('ww', 'Fenêtre : demi-largeur', 0.01, 1, 0.25), range('wh', 'Fenêtre : demi-hauteur', 0.01, 1, 0.25),
-    range('wrot', 'Fenêtre : rotation (°)', -180, 180, 0, 0.5), range('wsoft', 'Fenêtre : douceur', 0, 1, 0.1),
-    { key: 'wInv', label: 'Inverser la fenêtre', type: 'checkbox', default: false },
+    ...[
+      { key: 'qOn', label: 'Qualificateur actif', type: 'checkbox', default: true },
+      range('hueC', 'Teinte : centre (°)', 0, 360, 0, 1), range('hueW', 'Teinte : largeur (°)', 0, 360, 360, 1), range('hueS', 'Teinte : douceur (°)', 0, 90, 10, 1),
+      range('satLo', 'Saturation : min', 0, 1, 0), range('satHi', 'Saturation : max', 0, 1, 1), range('satS', 'Saturation : douceur', 0, 0.5, 0.05),
+      range('lumLo', 'Luminance : min', 0, 1, 0), range('lumHi', 'Luminance : max', 0, 1, 1), range('lumS', 'Luminance : douceur', 0, 0.5, 0.05),
+      { key: 'qInv', label: 'Inverser la sélection', type: 'checkbox', default: false },
+    ].map((p) => ({ ...p, group: 'Qualificateur' })),
+    { key: 'shape', label: 'Fenêtre', type: 'select', options: SHAPES, default: 'none', group: 'Fenêtre' },
+    // Réglages de la fenêtre masqués tant qu'aucune forme n'est choisie.
+    ...[
+      range('wx', 'Fenêtre : centre X', 0, 1, 0.5), range('wy', 'Fenêtre : centre Y', 0, 1, 0.5),
+      range('ww', 'Fenêtre : demi-largeur', 0.01, 1, 0.25), range('wh', 'Fenêtre : demi-hauteur', 0.01, 1, 0.25),
+      range('wrot', 'Fenêtre : rotation (°)', -180, 180, 0, 0.5), range('wsoft', 'Fenêtre : douceur', 0, 1, 0.1),
+      { key: 'wInv', label: 'Inverser la fenêtre', type: 'checkbox', default: false },
+    ].map((p) => ({ ...p, group: 'Fenêtre', hidden: (v) => v.shape === 'none' })),
     range('blur', 'Flou du masque', 0, 1, 0),
     { key: 'matte', label: 'Afficher le masque', type: 'checkbox', default: false },
-    range('cHue', 'Correction : teinte (°)', -180, 180, 0, 1), range('cSat', 'Correction : saturation', 0, 2, 1),
-    range('cLum', 'Correction : luminosité', -1, 1, 0), range('cGain', 'Correction : gain', 0, 2, 1),
-    range('cTemp', 'Correction : température', -1, 1, 0), range('cTint', 'Correction : teinte (vert/magenta)', -1, 1, 0),
+    ...[
+      range('cHue', 'Correction : teinte (°)', -180, 180, 0, 1), range('cSat', 'Correction : saturation', 0, 2, 1),
+      range('cLum', 'Correction : luminosité', -1, 1, 0), range('cGain', 'Correction : gain', 0, 2, 1),
+      range('cTemp', 'Correction : température', -1, 1, 0), range('cTint', 'Correction : teinte (vert/magenta)', -1, 1, 0),
+    ].map((p) => ({ ...p, group: 'Correction' })),
     SPLIT,
   ],
   shader: `${COMMON}
@@ -227,33 +230,18 @@ void main() {
 
 export const SECONDAIRE_DEFAULTS = Object.fromEntries(SECONDAIRE.params.map((p) => [p.key, p.default]));
 
-/** Effet LUT 3D, approchée par un polynôme (voir lut.js) : coef[m * 3 + c] pour le monôme m ; sqrt : entrée en √c. */
-export function lutEffect(id, name, { coef, sqrt }, monomials) {
-  const deg = Math.max(...monomials.flat());
-  const pows = (v, x) => Array.from({ length: deg - 1 }, (_, k) => `${v}${k + 2} = ${v}${k + 1} * ${v}1`).join(', ');
-  const term = ([i, j, k], m) => {
-    const f = [i && `x${i}`, j && `y${j}`, k && `z${k}`].filter(Boolean).join(' * ') || '1.0';
-    const v = [0, 1, 2].map((c) => String(coef[m * 3 + c]));
-    return `  o += vec3(${v.join(', ')}) * (${f});`;
-  };
+/** Effet LUT 3D exacte : table N³ en texture 3D flottante (trilinéaire, centres des texels : ve_lut3d du cœur). */
+export function lutEffect(id, name, { size, data }) {
   return {
     id,
     name: `LUT : ${name}`,
     category: 'Couleur',
     params: [range('amount', 'Intensité', 0, 1, 1), SPLIT],
+    textures: { lut: { type: '3d', size, data } },
     shader: `${COMMON}
-vec3 lut(vec3 c) {
-  vec3 p = ${sqrt ? 'sqrt(clamp(c, 0.0, 1.0))' : 'clamp(c, 0.0, 1.0)'} * 2.0 - 1.0;
-  float x1 = p.r, ${pows('x')};
-  float y1 = p.g, ${pows('y')};
-  float z1 = p.b, ${pows('z')};
-  vec3 o = vec3(0.0);
-${monomials.map(term).join('\n')}
-  return o;
-}
 void main() {
   vec4 s = texture(u_src, v_uv);
-  outColor = finish(s, mix(s.rgb, lut(s.rgb), u_amount));
+  outColor = finish(s, mix(s.rgb, ve_lut3d(u_lut, s.rgb), u_amount));
 }`,
   };
 }

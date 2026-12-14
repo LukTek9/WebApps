@@ -25,6 +25,23 @@ vec4 gblur(sampler2D t, vec2 dirPx) {
   return acc / wsum;
 }`;
 
+/**
+ * Effets qui débordent (canvas: 'project') : le calque couvre le cadre du projet, l'image est dans u_content.
+ * Les réglages restent relatifs à l'image (comme avant) ; sans bandes noires, u_content = cadre entier et le rendu
+ * est identique à celui d'un effet non débordant.
+ */
+export const CONTENT = `
+vec2 imgRes() { return u_res * (u_content.zw - u_content.xy); }
+vec2 toImg(vec2 uv) { return (uv - u_content.xy) / (u_content.zw - u_content.xy); }
+vec2 toCan(vec2 iu) { return mix(u_content.xy, u_content.zw, iu); }
+bool bars() { return any(notEqual(u_content, vec4(0.0, 0.0, 1.0, 1.0))); }
+bool outside(vec2 iu) { return any(lessThan(iu, vec2(0.0))) || any(greaterThan(iu, vec2(1.0))); }
+/** Image en iu (repère de l'image), bord prolongé (sans quitter l'image : pas de mélange avec les bandes). */
+vec4 imgTex(vec2 iu) { vec2 h = 0.5 / imgRes(); return texture(u_src, toCan(clamp(iu, h, 1.0 - h))); }
+/** Image en iu ; hors de l'image : bord prolongé s'il n'y a pas de bandes, transparent dans les bandes. */
+vec4 img(vec2 iu) { vec4 c = imgTex(iu); return outside(iu) && bars() ? vec4(c.rgb, 0.0) : c; }
+`;
+
 export const HASH = `
 float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 `;

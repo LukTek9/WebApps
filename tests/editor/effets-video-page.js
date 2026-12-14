@@ -319,10 +319,11 @@ export async function phase1() {
     /* État pour la reprise : une pile variée sur le clip, puis sauvegarde automatique. */
     clear();
     stack([['transformer', { rotation: 10, scale: 0.9 }], ['masque-ellipse', { feather: 5 }], ['masque-polygone', { mode: '1', count: 3, curve: 0.5 }], ['ombre-portee', {}], ['vague', {}], ['grain', { animated: false }]]);
+    ed.mutate('test masques du moteur', (p) => { const c = clipOf(p); c.masks = [mkMask('ellipse', { w: 90, h: 90, feather: 4 })]; c.effects[3].masks = [mkMask('polygone', { count: 4 })]; });
     await new Promise((r) => setTimeout(r, 1500));
     const fin = await grab(), fusion = await grab(6.5);
     const sig = (g) => { let s = 0; for (let i = 0; i < g.length; i += 7) s = (s * 31 + g[i]) % 1e9; return s; };
-    sessionStorage.setItem('effets-video-test', JSON.stringify({ effects: clipOf(ed.project).effects, clipId, sig: sig(fin), sigBlend: sig(fusion), sample: px(fin, 100, 100) }));
+    sessionStorage.setItem('effets-video-test', JSON.stringify({ effects: clipOf(ed.project).effects, masks: clipOf(ed.project).masks, clipId, sig: sig(fin), sigBlend: sig(fusion), sample: px(fin, 100, 100) }));
     ok('sauvegarde automatique', ed.saveState === 'saved', ed.saveState);
   } catch (err) {
     ok('exception', false, err.stack || err.message || err);
@@ -338,10 +339,239 @@ export async function phase2() {
     clipId = want.clipId;
     const clip = clipOf(ed.project);
     ok('pile d’effets reprise à l’identique', clip && JSON.stringify(clip.effects) === JSON.stringify(want.effects), clip ? clip.effects.map((f) => f.type.split('.')[1]).join(', ') : 'clip absent');
+    ok('masques du moteur repris (clip et effet)', clip && JSON.stringify(clip.masks) === JSON.stringify(want.masks) && clip.effects[3].masks?.length === 1);
     ok('mode de fusion repris', ed.project.clips.some((c) => c.blend === FX('difference')));
     const g = await grab(), gb = await grab(6.5);
     const sig = (x) => { let s = 0; for (let i = 0; i < x.length; i += 7) s = (s * 31 + x[i]) % 1e9; return s; };
     ok('rendu identique après reprise (effets + fusion)', sig(g) === want.sig && sig(gb) === want.sigBlend, `${px(g, 100, 100)} / ${want.sample}`);
+  } catch (err) {
+    ok('exception', false, err.stack || err.message || err);
+  }
+  return results;
+}
+
+/* ======================= Adoption des extensions du moteur ======================= */
+const FPS = 30;
+/** Rendu à t → { g (RGBA, ligne 0 = haut), w, h } à la taille courante du projet. */
+async function grabAny(t) {
+  const ed = editor();
+  await ed.renderPreview(t);
+  const gl = ed.compositor.gl, w = ed.compositor.width, h = ed.compositor.height, raw = new Uint8Array(w * h * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+  const g = new Uint8Array(raw.length);
+  for (let y = 0; y < h; y++) g.set(raw.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  return { g, w, h };
+}
+const pxA = ({ g, w }, x, y) => { const i = (y * w + x) * 4; return [g[i], g[i + 1], g[i + 2]]; };
+/** Écart maximal (0-255) entre deux rendus RVB, et nombre de pixels au-delà de tol. */
+const diffA = (a, b, tol = 2) => { let max = 0, n = 0; for (let i = 0; i < a.g.length; i++) { if ((i & 3) === 3) continue; const d = Math.abs(a.g[i] - b.g[i]); if (d > max) max = d; if (d > tol) n++; } return { max, n }; };
+const mkMask = (type, params = {}, extra = {}) => ({ id: `m${Math.random().toString(36).slice(2, 8)}`, type: FX(type), enabled: true, mode: 'add', invert: false, params: { ...Object.fromEntries(editor().registry.masks.get(FX(type)).params.map((q) => [q.key, q.default])), ...params }, keyframes: {}, ...extra });
+const fxRec = (type, params = {}, extra = {}) => ({ id: `fx${Math.random().toString(36).slice(2, 8)}`, type: FX(type), enabled: true, params: { ...Object.fromEntries(editor().registry.effects.get(FX(type)).params.map((q) => [q.key, q.default])), ...params }, keyframes: {}, ...extra });
+const setClip = (id, f) => editor().mutate('test', (p) => f(p.clips.find((c) => c.id === id)));
+
+/** Générateurs de test : barre blanche qui avance de 12 px par image ; bruit fixe par image sur gris moyen. */
+const temporalModule = {
+  id: 'fx-test',
+  name: 'Témoin temporel',
+  setup(api) {
+    api.generator({ id: 'barre', name: 'Barre', duration: 3, params: [], draw(ctx, { time, width, height }) {
+      const n = Math.round(time * FPS);
+      ctx.fillStyle = 'rgb(90,90,90)'; ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = 'rgb(250,250,250)'; ctx.fillRect(20 + n * 12, 40, 16, height - 80);
+      ctx.fillStyle = 'rgb(200,60,40)'; ctx.fillRect(0, 0, width, 20);
+    } });
+    api.generator({ id: 'bruit', name: 'Bruit', duration: 3, params: [], draw(ctx, { time, width, height }) {
+      const n = Math.round(time * FPS), img = ctx.createImageData(width, height);
+      let s = (n + 1) * 2654435761 >>> 0;
+      for (let i = 0; i < img.data.length; i += 4) { s = (s * 1664525 + 1013904223) >>> 0; const v = 128 + ((s >>> 24) % 41) - 20; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+      ctx.putImageData(img, 0, 0);
+      ctx.fillStyle = 'rgb(250,250,250)'; ctx.fillRect(20 + n * 12, 60, 16, 120);
+    } });
+  },
+};
+
+/** Vidéo MP4 2 s 320×240 à 30 i/s : barre blanche qui avance de 8 px par image sur fond gris. */
+async function movingMp4() {
+  const { Mp4Muxer } = await import('/js/tools/video/editor/export/mux-mp4.js');
+  const w = 320, h = 240, mux = new Mp4Muxer({ video: { width: w, height: h } });
+  const cv = new OffscreenCanvas(w, h), g = cv.getContext('2d');
+  let fail = null;
+  const enc = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: (e) => { fail = e; } });
+  enc.configure({ codec: 'avc1.42001f', width: w, height: h, bitrate: 4e6, framerate: FPS, avc: { format: 'avc' } });
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = 'rgb(90,90,90)'; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgb(250,250,250)'; g.fillRect(10 + i * 8, 40, 24, 160);
+    const f = new VideoFrame(cv, { timestamp: Math.round((i * 1e6) / FPS), duration: Math.round(1e6 / FPS) });
+    enc.encode(f, { keyFrame: i % 30 === 0 });
+    f.close();
+  }
+  await enc.flush();
+  if (fail) throw fail;
+  return new File([mux.finalize()], 'barre.mp4', { type: 'video/mp4' });
+}
+
+/** Rendus de référence : images n + k (k de la liste) du clip sans ses effets. */
+async function refFrames(id, n, ks) {
+  setClip(id, (c) => { c.effects.forEach((f) => { f.enabled = false; }); });
+  const out = {};
+  for (const k of ks) out[k] = await grabAny((n + k) / FPS);
+  setClip(id, (c) => { c.effects.forEach((f) => { f.enabled = true; }); });
+  return out;
+}
+/** Moyenne pondérée des rendus (RVB) : { k: poids }. */
+function weighted(frames, weights) {
+  const any = Object.values(frames)[0], g = new Uint8Array(any.g.length);
+  const ks = Object.keys(weights), ws = ks.reduce((a, k) => a + weights[k], 0);
+  for (let i = 0; i < g.length; i++) {
+    if ((i & 3) === 3) { g[i] = 255; continue; }
+    let s = 0;
+    for (const k of ks) s += frames[k].g[i] * weights[k];
+    g[i] = Math.round(s / ws);
+  }
+  return { g, w: any.w, h: any.h };
+}
+/** Débruitage temporel recalculé en JS (même formule que le shader), pour comparaison. */
+function denoiseRef(frames, ks, strength, tol) {
+  const c = frames[0], { w, h } = c, out = new Uint8Array(c.g.length);
+  const at = (f, x, y, ch) => f.g[(Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4 + ch] / 255;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const acc = [0, 1, 2].map((ch) => at(c, x, y, ch));
+    let ws = 1;
+    for (const k of ks) {
+      const d = [0, 0, 0];
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (let ch = 0; ch < 3; ch++) d[ch] += at(frames[k], x + dx, y + dy, ch) - at(c, x + dx, y + dy, ch);
+      const e = d.reduce((a, v) => a + (v / 9 / tol) ** 2, 0), wk = strength * Math.exp(-e);
+      for (let ch = 0; ch < 3; ch++) acc[ch] += at(frames[k], x, y, ch) * wk;
+      ws += wk;
+    }
+    const i = (y * w + x) * 4;
+    for (let ch = 0; ch < 3; ch++) out[i + ch] = Math.round((acc[ch] / ws) * 255);
+    out[i + 3] = 255;
+  }
+  return { g: out, w, h };
+}
+const stdGray = (f, y0, y1) => { let s = 0, s2 = 0, n = 0; for (let y = y0; y < y1; y++) for (let x = 0; x < f.w; x++) { const v = f.g[(y * f.w + x) * 4]; s += v; s2 += v * v; n++; } return Math.sqrt(s2 / n - (s / n) ** 2); };
+
+export async function adoption() {
+  results.length = 0;
+  const ed = editor();
+  try {
+    if (!ed.registry.modules.some((m) => m.id === 'fx-test')) ed.registry.install(temporalModule);
+    const reg = ed.registry;
+
+    /* ---------- Masques du moteur ---------- */
+    ok('masques déclarés au moteur (rectangle, ellipse, polygone)', ['rectangle', 'ellipse', 'polygone'].every((k) => reg.masks.has(FX(k))));
+    ok('anciens effets « Masque » cachés de la bibliothèque, toujours rendus', ['masque-rectangle', 'masque-ellipse', 'masque-polygone'].every((k) => reg.effects.get(FX(k))?.hidden === true));
+    await ed.newProject();
+    ed.mutate('test réglages projet', (p) => { Object.assign(p.settings, { width: W, height: H, background: '#ff00ff', fps: FPS }); });
+    const [mid] = await ed.importFiles([await testImage()]);
+    const [cid] = ed.addMediaToTimeline(mid, 0);
+    const T = 0.5;
+    const viaEffect = async (type, params) => { setClip(cid, (c) => { c.masks = []; c.effects = [fxRec(type, params)]; }); return grabAny(T); };
+    const viaMask = async (type, params) => { setClip(cid, (c) => { c.effects = []; c.masks = [mkMask(type, params)]; }); return grabAny(T); };
+    for (const [name, eff, msk, params] of [
+      ['rectangle', 'masque-rectangle', 'rectangle', { cx: 40, cy: 45, w: 50, h: 40, rotation: 20, round: 30, feather: 3 }],
+      ['cercle adouci', 'masque-ellipse', 'ellipse', { w: 60, h: 80, feather: 6 }],
+      ['polygone courbe', 'masque-polygone', 'polygone', { count: 5, curve: 0.6, feather: 2 }],
+    ]) {
+      const a = await viaEffect(eff, params), b = await viaMask(msk, params), d = diffA(a, b, 2);
+      ok(`masque du moteur « ${name} » = ancien effet au pixel près`, d.n === 0, `écart max ${d.max}, ${d.n} valeurs > 2`);
+    }
+    // Ellipse exacte : à 5 px hors du bord, même couverture sur l'axe et en diagonale (distance vraie).
+    const [wid] = await ed.importFiles([await solidImage(WHITE)]);
+    setClip(cid, (c) => { c.mediaId = wid; c.effects = []; c.masks = [mkMask('ellipse', { w: 80, h: 30, feather: 4 })]; });
+    const el = await grabAny(T);
+    const A = 128, B = 36, fw = 0.04 * H, cover = (d) => { const t = Math.min(1, Math.max(0, (d + fw) / (2 * fw))); return 1 - t * t * (3 - 2 * t); };
+    const distE = (x, y) => { let m = 1e9; for (let i = 0; i < 20000; i++) { const th = (i / 20000) * Math.PI * 2; m = Math.min(m, Math.hypot(A * Math.cos(th) - x, B * Math.sin(th) - y)); } return (x / A) ** 2 + (y / B) ** 2 < 1 ? -m : m; };
+    const errs = [];
+    for (const [x, y] of [[293, 120], [160, 79], [255, 89], [220, 85], [70, 150], [300, 110]]) {
+      const p = [x + 0.5 - 160, H - y - 0.5 - 120], want = Math.round(255 * cover(distE(...p))), got = pxA(el, x, y)[1];
+      errs.push(Math.abs(got - want));
+    }
+    ok('masque ellipse : distance exacte au bord (adoucissement régulier)', Math.max(...errs) <= 3, `écarts ${errs.join(', ')}`);
+    setClip(cid, (c) => { c.mediaId = mid; c.masks = []; });
+    // Polygone : seuls les points utilisés sont affichés, dans un bloc « Points ».
+    setClip(cid, (c) => { c.masks = [mkMask('polygone', { count: 3 })]; });
+    ed.select([]); ed.select([cid]);
+    await new Promise((r) => setTimeout(r, 80));
+    const insp = [...document.querySelectorAll('.ve-mask')].map((n) => n.textContent).join(' ');
+    const groups = [...document.querySelectorAll('.ve-mask .ve-insp__group summary')].map((n) => n.textContent);
+    ok('masque polygone : 3 points → 6 curseurs de points, rangés dans « Points »', insp.includes('Point 3 Y (%)') && !insp.includes('Point 4 X (%)') && groups.includes('Points'), groups.join(', '));
+    // Masque limité à un effet : la postérisation ne touche que la moitié gauche.
+    setClip(cid, (c) => { c.masks = []; c.effects = [fxRec('posterisation', { levels: 2 }, { masks: [mkMask('rectangle', { cx: 25, cy: 50, w: 50, h: 120 })] })]; });
+    const lim = await grabAny(T);
+    ok('masque d’effet (fx.masks) : effet limité à la zone', near(pxA(lim, 40, 40), [255, 0, 0], 2) && near(pxA(lim, 250, 60), GREEN, 2), `${pxA(lim, 40, 40)} / ${pxA(lim, 250, 60)}`);
+    setClip(cid, (c) => { c.effects = []; });
+
+    /* ---------- Débordement dans les bandes noires (projet 480×240, image 320×240 au centre) ---------- */
+    ed.mutate('test 2:1', (p) => { p.settings.width = 480; });
+    const plain = await grabAny(T);
+    ok('projet à bandes : image au centre, bandes vides', near(pxA(plain, 100, 60), RED, 3) && near(pxA(plain, 40, 60), MAG, 3) && near(pxA(plain, 440, 60), MAG, 3), `${pxA(plain, 100, 60)} ${pxA(plain, 40, 60)}`);
+    const only = async (type, params) => { setClip(cid, (c) => { c.effects = [fxRec(type, params)]; }); return grabAny(T); };
+    let r = await only('transformer', {});
+    ok('transformer neutre : rendu identique, bandes comprises', diffA(r, plain, 1).n === 0, `écart max ${diffA(r, plain, 1).max}`);
+    r = await only('transformer', { posX: 50 });
+    ok('transformer : l’image déplacée déborde dans la bande droite', near(pxA(r, 420, 60), GREEN, 3) && near(pxA(r, 100, 60), MAG, 3) && near(pxA(r, 300, 60), RED, 3), `${pxA(r, 420, 60)} ${pxA(r, 100, 60)} ${pxA(r, 300, 60)}`);
+    r = await only('transformer', { scale: 0.5 });
+    ok('transformer : réglages relatifs à l’image (échelle 0,5 → 160 px de large)', near(pxA(r, 165, 100), RED, 3) && near(pxA(r, 155, 100), MAG, 3), `${pxA(r, 165, 100)} ${pxA(r, 155, 100)}`);
+    r = await only('miroir', { side: '0', pos: 80 });
+    ok('miroir : le reflet déborde dans la bande droite', near(pxA(r, 464, 60), RED, 3) && near(pxA(r, 20, 60), MAG, 3), `${pxA(r, 464, 60)} ${pxA(r, 20, 60)}`);
+    r = await only('kaleidoscope', {});
+    let mag = 0; for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (near(pxA(r, x, y), MAG, 3)) mag++;
+    ok('kaléidoscope : tout le cadre rempli (plus de bandes)', mag === 0, `${mag} px de fond`);
+    r = await only('ombre-portee', { dx: 10, dy: 0, blur: 0, opacity: 1, color: '#ffffff' });
+    ok('ombre portée : visible dans la bande, décalée de 10 % de l’image', near(pxA(r, 410, 60), WHITE, 3) && near(pxA(r, 440, 60), MAG, 3) && near(pxA(r, 300, 60), GREEN, 3), `${pxA(r, 410, 60)} ${pxA(r, 440, 60)}`);
+    r = await only('coins', { c2x: 40 });
+    ok('perspective : le coin tiré dépasse dans la bande', !near(pxA(r, 420, 10), MAG, 3), `${pxA(r, 420, 10)}`);
+    setClip(cid, (c) => { c.effects = []; });
+
+    /* ---------- Effets temporels en direct (générateur : couleurs exactes) ---------- */
+    await ed.newProject();
+    ed.mutate('test réglages projet', (p) => { Object.assign(p.settings, { width: W, height: H, background: '#000000', fps: FPS }); });
+    const bar = ed.addGenerator('fx-test.barre', 0);
+    const n = 10;
+    const live = async (id, type, params) => { setClip(id, (c) => { c.effects = [fxRec(type, params)]; }); return grabAny(n / FPS); };
+    const cmp = (name, a, ref, extra = true, info = '') => { const d = diffA(a, ref, 2); ok(name, d.n === 0 && extra, `écart max ${d.max}, ${d.n} valeurs > 2${info}`); };
+    let got = await live(bar, 'flou-temporel', { span: 2 });
+    let ref = await refFrames(bar, n, [-4, -3, -2, -1, 0, 1, 2, 3, 4]);
+    cmp('flou de mouvement temporel (± 2) = moyenne des 5 images', got, weighted(ref, { '-2': 1, '-1': 1, 0: 1, 1: 1, 2: 1 }), diffA(got, ref[0], 2).n > 1000);
+    got = await live(bar, 'flou-temporel', { span: 1.5 });
+    cmp('flou temporel, étendue 1,5 (± 2 à demi-poids)', got, weighted(ref, { '-2': 0.5, '-1': 1, 0: 1, 1: 1, 2: 0.5 }));
+    got = await live(bar, 'flou-temporel', { span: 3, dir: '1' });
+    cmp('flou temporel vers le passé (traînée)', got, weighted(ref, { '-3': 1, '-2': 1, '-1': 1, 0: 1 }));
+    got = await live(bar, 'flou-temporel', { span: 0 });
+    cmp('flou temporel nul = image d’origine', got, ref[0]);
+    got = await live(bar, 'echo', { count: 3, decay: 0.5, mode: '0' });
+    const er = await refFrames(bar, n, [-3, -2, -1, 0]);
+    cmp('écho (3 échos, atténuation 0,5) = moyenne pondérée des images passées', got, weighted(er, { 0: 1, '-1': 0.5, '-2': 0.25, '-3': 0.125 }));
+    got = await live(bar, 'echo', { count: 8, decay: 1, mode: '1' });
+    const lit = await refFrames(bar, n, [-8, -7, -6, -5, -4, -3, -2, -1, 0]);
+    let lightenBad = 0;
+    for (let i = 0; i < got.g.length; i++) if ((i & 3) !== 3 && Math.abs(got.g[i] - Math.max(...Object.values(lit).map((f) => f.g[i]))) > 1) lightenBad++;
+    ok('écho « Éclaircir » (8 échos) = maximum des images', lightenBad === 0, `${lightenBad} valeurs différentes`);
+    // Débruitage : même calcul qu'une référence JS ; bruit réduit, barre en mouvement sans fantôme.
+    ed.mutate('test', (p) => { p.clips = []; });
+    const noise = ed.addGenerator('fx-test.bruit', 0);
+    got = await live(noise, 'debruitage-temporel', { strength: 1, tolerance: 0.1, reach: '1' });
+    ref = await refFrames(noise, n, [-2, -1, 0, 1, 2]);
+    const dref = denoiseRef(ref, [-2, -1, 1, 2], 1, 0.1);
+    const s0 = stdGray(ref[0], 0, 50), s1 = stdGray(got, 0, 50);
+    const ghost = (() => { let m = 0; for (let y = 70; y < 170; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (ref[0].g[i] === 250) m = Math.max(m, 250 - got.g[i]); } return m; })();
+    cmp('débruitage temporel = référence (même formule, ± 2 images)', got, dref, s1 < 0.6 * s0 && ghost <= 8, ` · bruit ${s0.toFixed(1)} → ${s1.toFixed(1)}, barre mobile −${ghost} max`);
+
+    /* ---------- Vidéo décodée (unité source, tampon agrandi) ---------- */
+    await ed.newProject();
+    ed.mutate('test réglages projet', (p) => { Object.assign(p.settings, { width: W, height: H, background: '#000000', fps: FPS }); });
+    const [vm] = await ed.importFiles([await movingMp4()]);
+    const [vid] = ed.addMediaToTimeline(vm, 0);
+    got = await live(vid, 'flou-temporel', { span: 1 });
+    ref = await refFrames(vid, n, [-1, 0, 1]);
+    cmp('vidéo : flou temporel en direct = moyenne des images décodées voisines', got, weighted(ref, { '-1': 1, 0: 1, 1: 1 }));
+    setClip(vid, (c) => { c.effects = [fxRec('flou-temporel', { span: 2 }), fxRec('debruitage-temporel'), fxRec('echo')]; });
+    const t0 = performance.now();
+    for (let i = 0; i < 45; i++) await editor().renderPreview((i + 0.5) / FPS);
+    ok('vidéo : lecture image par image avec les 3 effets temporels', true, `${((performance.now() - t0) / 45).toFixed(1)} ms/image (indicatif, machine de test)`);
   } catch (err) {
     ok('exception', false, err.stack || err.message || err);
   }
