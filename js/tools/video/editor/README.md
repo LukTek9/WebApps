@@ -301,5 +301,6 @@ configuration VideoEncoder acceptée (High → Main → Baseline ; `profiles: ['
 Extensions du moteur : `node tests/editor/moteur.mjs [--only textures,audio]` (ANGLE Direct3D 11 sous Windows).
 
 `node tests/editor/run.mjs` (Edge ou Chrome headless, aucun paquet à installer). H.265 : `node tests/editor/hevc.mjs`
-(télécharge le vrai décodeur ; vidéo de test `tests/editor/fixtures/hevc-1080p.mp4`, encodée par x265). Options : `--port`,
+(télécharge le vrai décodeur ; vidéo de test `tests/editor/fixtures/hevc-1080p.mp4`, encodée par x265). Conversions en
+arrière-plan et message de lenteur (hauteur de l'aperçu stable) : `node tests/editor/conv-fond.mjs`. Options : `--port`,
 `--browser <chemin>`, `--shots <dossier>`, `--headed`.
