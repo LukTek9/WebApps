@@ -262,6 +262,14 @@ export const tools = [
     module: () => import('./tools/pdf/pdf-to-word.js'),
   },
   {
+    id: 'pdf-to-dxf',
+    name: "PDF vers DXF (CAO)",
+    category: 'pdf',
+    icon: 'drafting-compass',
+    description: "Convertissez vos plans PDF vectoriels en fichier DXF pour AutoCAD : traits, courbes, aplats, épaisseurs et texte, 100 % localement.",
+    module: () => import('./tools/pdf/pdf-to-dxf.js'),
+  },
+  {
     id: 'audio-trimmer',
     name: "Découpeur Audio",
     category: 'audio',
@@ -683,6 +691,7 @@ export const relatedTools = {
   'pdf-signer': ['pdf-page-numbers', 'word-to-pdf'],
   'word-to-pdf': ['pdf-to-word', 'pdf-merger', 'pdf-compressor', 'pdf-protector', 'markdown-to-html'],
   'pdf-to-word': ['pdf-to-img', 'image-ocr', 'word-counter'],
+  'pdf-to-dxf': ['pdf-to-img', 'pdf-splitter', 'image-to-svg'],
   // Images
   'image-converter': ['image-resizer', 'file-compressor', 'svg-to-raster', 'image-to-svg'],
   'image-resizer': ['image-cropper', 'file-compressor', 'aspect-ratio-calculator', 'favicon-generator'],

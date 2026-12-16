@@ -1,6 +1,6 @@
 # WebApp Tools
 
-WebApp Tools est une boîte à outils web en français regroupant **134 outils** dans une interface responsive. Chaque outil s'ouvre dans un espace de travail dédié sans quitter la page.
+WebApp Tools est une boîte à outils web en français regroupant **135 outils** dans une interface responsive. Chaque outil s'ouvre dans un espace de travail dédié sans quitter la page.
 
 ## Fonctionnalités
 
@@ -61,7 +61,7 @@ WebApp Tools est une boîte à outils web en français regroupant **134 outils**
 - Extracteur de texte OCR
 - Nettoyeur de métadonnées EXIF
 
-### PDF (13)
+### PDF (14)
 
 - Fusionneur de PDF
 - Diviseur de PDF
@@ -76,6 +76,7 @@ WebApp Tools est une boîte à outils web en français regroupant **134 outils**
 - Signataire de PDF
 - Word vers PDF
 - PDF vers Word
+- PDF vers DXF (CAO)
 
 ### Texte (17)
 
@@ -232,7 +233,7 @@ index.html              Page principale et workspace
 css/theme.css           Variables, thème et mise en page
 js/app.js               Recherche, filtres, navigation et lazy loading
 js/animations.js        Animations GSAP
-js/tools.config.js      Registre des catégories et des 134 outils
+js/tools.config.js      Registre des catégories et des 135 outils
 js/tools/               Modules indépendants et runtime partagé des outils
 update_and_push.ps1     Mise à jour de l'état du projet et synchronisation Git
 UPDATE_AND_PUSH.bat     Lanceur Windows du script PowerShell

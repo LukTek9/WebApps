@@ -49,7 +49,8 @@
 .doc2pdf-empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--color-text-muted); font-size: var(--font-size-sm); text-align: center; }
 .doc2pdf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); /* = THUMB_WIDTH (JS) */ gap: var(--space-3); }
 .doc2pdf-page { margin: 0; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); }
-.doc2pdf-page img { width: 100%; height: auto; border: 1px solid var(--color-border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md); }
+.pdf2dxf-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.doc2pdf-page img, .doc2pdf-page svg { width: 100%; height: auto; border: 1px solid var(--color-border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md); }
 .doc2pdf-page figcaption { font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .doc2pdf-note { margin: 0; font-size: var(--font-size-sm); }
 /* Scène de rendu hors écran (capture html2canvas) : non display:none pour conserver la mise en page */
