@@ -202,7 +202,7 @@ export function buildDxf(pages) {
   // Placement des pages et emprise.
   let x0 = 0;
   const placed = pages.map((p, i) => { const off = x0; x0 += p.w + Math.max(10, p.w * 0.05); return { ...p, off, layer: `PAGE_${i + 1}`, textLayer: `PAGE_${i + 1}_TEXTE` }; });
-  const ext = { minX: 0, minY: 0, maxX: Math.max(1, x0), maxY: Math.max(1, ...pages.map((p) => p.h)) };
+  const ext = { minX: 0, minY: 0, maxX: Math.max(1, x0), maxY: pages.reduce((m, p) => Math.max(m, p.h), 1) };
 
   // Handles fixes.
   const H = {};
@@ -217,7 +217,7 @@ export function buildDxf(pages) {
     push(62, aci(color));
     if (!isBlack(color)) push(420, (color[0] << 16) + (color[1] << 8) + color[2]);
     extra(push);
-    body.push(...e);
+    for (let i = 0; i < e.length; i++) body.push(e[i]); // pas de spread : gros tracés/HATCH dépassent la limite d'arguments
     counts[type]++;
   };
 
@@ -322,7 +322,7 @@ export function buildDxf(pages) {
   }
   g(0, 'ENDSEC');
 
-  g(0, 'SECTION'); g(2, 'ENTITIES'); out.push(...body); g(0, 'ENDSEC');
+  g(0, 'SECTION'); g(2, 'ENTITIES'); for (let i = 0; i < body.length; i++) out.push(body[i]); g(0, 'ENDSEC');
 
   // OBJECTS : dictionnaire racine + ACAD_GROUP.
   g(0, 'SECTION'); g(2, 'OBJECTS');
