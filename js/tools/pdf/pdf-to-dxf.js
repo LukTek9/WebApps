@@ -11,7 +11,7 @@ import { loadScriptLib } from '../shared/dom-to-pdf.js';
 import { ZipWriter } from '../video/editor/export/formats.js';
 
 const PDFJS_VERSION = '3.11.174';
-const PDFJS_LIB = {
+export const PDFJS_LIB = {
   key: 'pdfjs',
   global: () => window.pdfjsLib,
   sources: [
@@ -19,7 +19,7 @@ const PDFJS_LIB = {
     `https://unpkg.com/pdfjs-dist@${PDFJS_VERSION}/build/pdf.min.js`,
   ],
 };
-const PDFJS_WORKER = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.worker.min.js`;
+export const PDFJS_WORKER = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.worker.min.js`;
 
 const MM = 25.4 / 72; // 1 pt = 0,3528 mm
 const BEZIER_STEPS = 16; // shortcut: courbes approchées par 16 segments, passer en SPLINE si la précision ne suffit pas
@@ -33,12 +33,12 @@ let state = null;
 
 /* ---------- Utilitaires ---------- */
 
-const fmtSize = (b) => {
+export const fmtSize = (b) => {
   if (b < 1024) return `${b} o`;
   if (b < 1048576) return `${(b / 1024).toFixed(1)} Ko`;
   return `${(b / 1048576).toFixed(2)} Mo`;
 };
-const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+export const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 const num = (v) => (Math.abs(v) < 1e-9 ? '0' : String(Math.round(v * 1e4) / 1e4));
 
 /** pdf.js 3.x : couleur en [r,g,b] 0–255 ; 4.x : '#rrggbb'. */
@@ -61,7 +61,7 @@ function bezier(p0, p1, p2, p3, out) {
 }
 
 /** Géométrie + texte d'une page, en mm, origine en bas à gauche (y vers le haut). */
-async function extractPage(pdfjs, page) {
+export async function extractPage(pdfjs, page) {
   const viewport = page.getViewport({ scale: 1 });
   const { Util, OPS } = pdfjs;
   const H = viewport.height;
@@ -167,7 +167,7 @@ async function extractPage(pdfjs, page) {
     });
   }
 
-  return { w: viewport.width * MM, h: H * MM, paths, texts, images };
+  return { w: viewport.width * MM, h: H * MM, paths, texts, images, view: page.view, rotate: page.rotate };
 }
 
 /* ---------- Écriture DXF (AC1018) ---------- */
@@ -338,7 +338,7 @@ export function buildDxf(pages) {
 
 const css = (c) => `rgb(${c.join(',')})`;
 const escapeXml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function previewSvg(p) {
+export function previewSvg(p) {
   const pt = ([x, y]) => `${x.toFixed(2)},${(p.h - y).toFixed(2)}`;
   const shapes = p.paths.slice(0, PREVIEW_MAX).map((s) => {
     const tag = s.closed ? 'polygon' : 'polyline';

@@ -270,6 +270,14 @@ export const tools = [
     module: () => import('./tools/pdf/pdf-to-dxf.js'),
   },
   {
+    id: 'pdf-to-shp',
+    name: "PDF vers SHP (SIG)",
+    category: 'pdf',
+    icon: 'map',
+    description: "Convertissez vos plans et cartes PDF vectoriels en Shapefile pour QGIS ou ArcGIS : lignes, polygones, points et textes, GeoPDF géoréférencé, 100 % localement.",
+    module: () => import('./tools/pdf/pdf-to-shp.js'),
+  },
+  {
     id: 'audio-trimmer',
     name: "Découpeur Audio",
     category: 'audio',
@@ -691,7 +699,8 @@ export const relatedTools = {
   'pdf-signer': ['pdf-page-numbers', 'word-to-pdf'],
   'word-to-pdf': ['pdf-to-word', 'pdf-merger', 'pdf-compressor', 'pdf-protector', 'markdown-to-html'],
   'pdf-to-word': ['pdf-to-img', 'image-ocr', 'word-counter'],
-  'pdf-to-dxf': ['pdf-to-img', 'pdf-splitter', 'image-to-svg'],
+  'pdf-to-dxf': ['pdf-to-shp', 'pdf-to-img', 'pdf-splitter', 'image-to-svg'],
+  'pdf-to-shp': ['pdf-to-dxf', 'pdf-to-img', 'pdf-splitter'],
   // Images
   'image-converter': ['image-resizer', 'file-compressor', 'svg-to-raster', 'image-to-svg'],
   'image-resizer': ['image-cropper', 'file-compressor', 'aspect-ratio-calculator', 'favicon-generator'],
