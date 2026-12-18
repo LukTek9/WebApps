@@ -89,6 +89,7 @@ function renderFilters() {
     count.textContent = String(cat.id === 'all' ? tools.length : tools.filter((tool) => tool.category === cat.id).length);
     btn.append(icon, label, count);
     btn.addEventListener('click', () => navigate(cat.id === 'all' ? '' : `#cat-${cat.id}`));
+    bindMiddleClickNewTab(btn, cat.id === 'all' ? '' : `#cat-${cat.id}`);
     els.filters.appendChild(btn);
   }
   refreshIcons(); // sinon les <i data-lucide> recréés restent vides jusqu'au prochain rendu
@@ -125,6 +126,7 @@ function renderCategoryTiles() {
     count.textContent = String(tools.filter((tool) => tool.category === cat.id).length);
     tile.append(icon, label, count);
     tile.addEventListener('click', () => navigate(`#cat-${cat.id}`));
+    bindMiddleClickNewTab(tile, `#cat-${cat.id}`);
     return tile;
   }));
 }
@@ -197,16 +199,23 @@ function createToolCard(tool) {
   return card;
 }
 
-/** Clic molette : ouvre la page correspondante dans un nouvel onglet. */
+/** Clic molette ou Ctrl/Cmd+clic : ouvre la page correspondante dans un nouvel onglet. */
 function bindMiddleClickNewTab(element, hash = '') {
+  const open = () => window.open(`${location.pathname}${location.search}${hash}`, '_blank', 'noopener');
   element.addEventListener('mousedown', (event) => {
     if (event.button === 1) event.preventDefault(); // bloque l'autoscroll
   });
   element.addEventListener('auxclick', (event) => {
     if (event.button !== 1) return;
     event.preventDefault();
-    window.open(`${location.pathname}${location.search}${hash}`, '_blank', 'noopener');
+    open();
   });
+  // Capture : passe avant le clic de navigation posé sur le même élément.
+  element.addEventListener('click', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.stopImmediatePropagation();
+    open();
+  }, true);
 }
 
 /* ---------- Recherche floue ---------- */
@@ -371,6 +380,7 @@ function renderGrid() {
       more.setAttribute('aria-label', `Ouvrir la page ${category.label}`);
       more.innerHTML = '<span>Ouvrir</span><i data-lucide="arrow-right" aria-hidden="true"></i>';
       heading.addEventListener('click', () => navigate(`#cat-${category.id}`));
+      bindMiddleClickNewTab(heading, `#cat-${category.id}`);
       heading.append(badge, title, count, more);
 
       const grid = document.createElement('div');
