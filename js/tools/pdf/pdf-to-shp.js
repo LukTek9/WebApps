@@ -21,7 +21,7 @@ const GEOGCS = {
   4269: `GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],${DEG}`,
 };
 const EMPTY_PREVIEW = '<div class="doc2pdf-empty">L\'aperçu du dessin apparaîtra après conversion</div>';
-const NOTE = 'Pour plans et cartes vectoriels. Un Shapefile (.shp, .shx, .dbf) par type de géométrie — lignes, polygones (formes fermées), points, les textes étant des points avec leur contenu dans l\'attribut TEXTE — et par calque du PDF s\'il en a. Couleur, épaisseur et tirets restent en attributs (CALQUE, COULEUR, CONTOUR, EPAISSEUR en mm, TIRETS) pour filtrer et styliser dans le SIG. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
+const NOTE = 'Pour plans et cartes vectoriels. Un Shapefile (.shp, .shx, .dbf) par type de géométrie — lignes, polygones (formes fermées), points, les textes étant des points avec leur contenu dans l\'attribut TEXTE — et par calque du PDF s\'il en a. Couleur, épaisseur et tirets restent en attributs (CALQUE, COULEUR, CONTOUR, EPAISSEUR en mm, TIRETS) pour filtrer et styliser dans le SIG. Option barbules : un trait de moins de 5 mm qui touche la ligne d\'un autre calque (barbule de talus, hachure) est écrit dans le fichier de cette ligne, si la majorité des traits courts de son calque y sont accrochés ; son attribut CALQUE garde le calque d\'origine. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
 
 let state = null;
 
@@ -151,23 +151,120 @@ export function dashKind(dash, lw) {
   return small === on.length ? 'pointilles' : small ? 'mixte' : 'tirets';
 }
 
+const TICK = 5; // mm papier : un trait de 2 points plus court peut être une barbule (talus : barbules courtes ~2 mm, longues ~3,5 mm)
+const TOUCH = 0.1; // mm : tolérance de contact avec la ligne porteuse
+const pathLen = (pts) => { let s = 0; for (let k = 1; k < pts.length; k++) s += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]); return s; };
+const segDist = (p, a, b) => {
+  const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+};
+
 /**
- * Pages → { lines, polys, points } ; chaque forme a ses attributs, dont CALQUE (calque OCG du PDF ou '').
+ * Barbules (talus, hachures accrochées à une ligne) : trait de 2 points ≤ TICK dont une extrémité touche (≤ TOUCH)
+ * une ligne plus longue d'un autre calque et dont l'autre s'en écarte (≥ moitié du trait : pas un tiret posé sur la ligne). Cas sûrs seulement : pour chaque calque de barbules, seul le calque
+ * porteur élu par la majorité de ses traits courts (chacun vote pour la ligne la plus proche, puis la plus longue)
+ * est retenu ; une grille, un cadre ou une autre ligne touchés par hasard restent minoritaires et ne reçoivent rien.
+ * Renvoie { target: Map(index du tracé → id du calque porteur), orphans } (orphelins : traits courts d'un calque
+ * rattaché qui ne touchent pas le porteur).
+ */
+export function attachTicks(paths) {
+  const lens = paths.map((p) => pathLen(p.pts));
+  const isTick = (p, i) => p.pts.length === 2 && !p.closed && lens[i] <= TICK && lens[i] >= DOT;
+  // Grille 1 mm des segments porteurs : chaque segment est parcouru par pas de 0,5 mm (pas de boîte englobante :
+  // une longue diagonale couvrirait des milliers de cases) ; la requête lit la case et ses 8 voisines.
+  const grid = new Map();
+  const key = (i, j) => i * 1e6 + j;
+  paths.forEach((p, idx) => {
+    if (!p.layer || lens[idx] <= TICK) return;
+    for (let k = 1; k < p.pts.length; k++) {
+      const a = p.pts[k - 1], b = p.pts[k], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5);
+      let last = NaN;
+      for (let s = 0; s <= n; s++) {
+        const c = key(Math.floor(a[0] + ((b[0] - a[0]) * s) / (n || 1)), Math.floor(a[1] + ((b[1] - a[1]) * s) / (n || 1)));
+        if (c === last) continue;
+        last = c;
+        let cell = grid.get(c);
+        if (!cell) grid.set(c, (cell = []));
+        cell.push(idx, k);
+      }
+    }
+  });
+  // Contacts de chaque trait court : par ligne porteuse proche, distance de chaque extrémité ; une ligne est
+  // touchée si une extrémité y est (≤ TOUCH) et l'autre s'en écarte. Choix : la plus proche, puis la plus longue.
+  const ticks = [];
+  paths.forEach((p, idx) => {
+    if (!isTick(p, idx)) return;
+    const near = new Map(); // index du tracé porteur → [distance extrémité 0, distance extrémité 1]
+    p.pts.forEach((e, end) => {
+      const ci = Math.floor(e[0]), cj = Math.floor(e[1]);
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+        const cell = grid.get(key(ci + di, cj + dj));
+        if (!cell) continue;
+        for (let m = 0; m < cell.length; m += 2) {
+          const qi = cell[m], q = paths[qi];
+          if (q.layer === p.layer) continue;
+          if (!near.has(qi)) near.set(qi, [Infinity, Infinity]);
+          const d = near.get(qi);
+          d[end] = Math.min(d[end], segDist(e, q.pts[cell[m + 1] - 1], q.pts[cell[m + 1]])); // segments hors des cases voisines : à plus de 1 mm
+        }
+      }
+    });
+    const touched = new Set();
+    let best = null, bestD = Infinity, bestL = -1;
+    for (const [qi, [d0, d1]] of near) {
+      const d = Math.min(d0, d1), far = Math.max(d0, d1);
+      if (d > TOUCH || far < lens[idx] / 2) continue;
+      touched.add(paths[qi].layer);
+      if (d < bestD - 1e-9 || (Math.abs(d - bestD) <= 1e-9 && lens[qi] > bestL)) { bestD = d; bestL = lens[qi]; best = paths[qi].layer; }
+    }
+    ticks.push({ idx, src: p.layer || '', touched, best });
+  });
+  // Élection du porteur par calque source : majorité absolue de ses traits courts, et au moins 5.
+  const votes = new Map();
+  for (const t of ticks) {
+    if (!votes.has(t.src)) votes.set(t.src, { n: 0, by: new Map() });
+    const v = votes.get(t.src);
+    v.n++;
+    if (t.best) v.by.set(t.best, (v.by.get(t.best) || 0) + 1);
+  }
+  const winner = new Map();
+  for (const [src, v] of votes) {
+    let top = null, cnt = 0;
+    for (const [l, c] of v.by) if (c > cnt) { cnt = c; top = l; }
+    if (top && cnt >= 5 && cnt * 2 > v.n) winner.set(src, top);
+  }
+  const target = new Map();
+  let orphans = 0;
+  for (const t of ticks) {
+    const w = winner.get(t.src);
+    if (!w) continue;
+    if (t.touched.has(w)) target.set(t.idx, w); else orphans++;
+  }
+  return { target, orphans };
+}
+
+/**
+ * Pages → { lines, polys, points, attached, orphans } ; chaque forme a ses attributs, dont CALQUE (calque OCG du PDF
+ * ou '') et `file` : calque du fichier où l'écrire (celui de la ligne porteuse pour une barbule rattachée, si attach).
  * place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; layerName : id OCG → nom.
  */
-function collect(pages, place, layerName = {}, pageNo = (i) => i + 1) {
+function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach = false } = {}) {
   const lines = [], polys = [], points = [];
+  let attached = 0, orphans = 0;
   const calque = (id) => (id ? layerName[id] || id : '');
   pages.forEach((p, i) => {
     const T = place(i), PAGE = pageNo(i);
-    for (const path of p.paths) {
+    const ticks = attach ? attachTicks(p.paths) : { target: new Map(), orphans: 0 };
+    attached += ticks.target.size; orphans += ticks.orphans;
+    p.paths.forEach((path, idx) => {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const [x, y] of path.pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
       const CALQUE = calque(path.layer);
       if (maxX - minX < DOT && maxY - minY < DOT) {
         const c = path.fill || path.stroke;
         points.push({ pts: [T(path.pts[0][0], path.pts[0][1])], attrs: { PAGE, CALQUE, TYPE: 'POINT', TEXTE: '', COULEUR: hex(c) } });
-        continue;
+        return;
       }
       const TIRETS = path.stroke ? dashKind(path.dash, path.lw) : '';
       const pts = path.pts.map(([x, y]) => T(x, y));
@@ -179,17 +276,18 @@ function collect(pages, place, layerName = {}, pageNo = (i) => i + 1) {
           const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
           if (fx !== lx || fy !== ly) pts.push([fx, fy]);
           polys.push({ pts, attrs: { PAGE, CALQUE, COULEUR: hex(path.fill || path.stroke), CONTOUR: hex(path.stroke), EPAISSEUR: path.lw, TIRETS } });
-          continue;
+          return;
         }
       }
-      lines.push({ pts, attrs: { PAGE, CALQUE, COULEUR: hex(path.stroke || path.fill), EPAISSEUR: path.lw, TIRETS: TIRETS || 'plein' } });
-    }
+      const file = ticks.target.has(idx) ? calque(ticks.target.get(idx)) : CALQUE;
+      lines.push({ pts, file, attrs: { PAGE, CALQUE, COULEUR: hex(path.stroke || path.fill), EPAISSEUR: path.lw, TIRETS: TIRETS || 'plein' } });
+    });
     for (const t of p.texts) {
       const CALQUE = calque(t.layer);
       points.push({ pts: [T(t.x, t.y)], attrs: { PAGE, CALQUE, TYPE: 'TEXTE', TEXTE: t.str, COULEUR: hex(t.color), HAUTEUR: t.h, ANGLE: t.rot } });
     }
   });
-  return { lines, polys, points };
+  return { lines, polys, points, attached, orphans };
 }
 
 /* ---------- Écriture Shapefile (ESRI, 1998) ---------- */
@@ -288,7 +386,7 @@ export function buildShapefiles(geom, prefix, prj) {
   for (const [key, suffix, type, fields] of LAYERS) {
     const used = new Set();
     const byLayer = new Map();
-    for (const r of geom[key]) { const k = r.attrs.CALQUE; if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(r); }
+    for (const r of geom[key]) { const k = r.file ?? r.attrs.CALQUE; if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(r); }
     for (const [layer, recs] of byLayer) {
       const stem = layer ? `${prefix}_${suffix}_${safe(layer)}` : `${prefix}_${suffix}`;
       let name = stem;
@@ -328,6 +426,7 @@ export function mount(container, ctx) {
               <option value="pages">Un jeu de Shapefiles par page</option>
             </select>
           </label>
+          <label class="pdfprot-check"><input type="checkbox" data-role="attach" checked /> Ranger les barbules (talus, hachures) avec leur ligne</label>
         </div>
         <button type="button" class="btn-primary doc2pdf-convert" data-role="convert" disabled>
           <i data-lucide="download"></i><span>Convertir et télécharger le .zip (Shapefile)</span>
@@ -352,6 +451,7 @@ export function mount(container, ctx) {
     convertBtn.disabled = !has || state.busy;
     clearBtn.disabled = state.busy;
     $('split').disabled = state.busy;
+    $('attach').disabled = state.busy;
     dz?.setDisabled(state.busy);
   };
   const reset = () => { ui.setStatus(''); preview.innerHTML = EMPTY_PREVIEW; };
@@ -413,10 +513,11 @@ export function mount(container, ctx) {
       label.textContent = 'Écriture des Shapefiles…';
       const base = (file.name.replace(/\.pdf$/i, '') || 'dessin').replace(/[\\/:*?"<>|]/g, '_');
       const perPage = $('split').value === 'pages' && pages.length > 1;
+      const attach = $('attach').checked;
       const zip = new ZipWriter();
-      const counts = { lignes: 0, polygones: 0, points: 0, textes: 0, cats: 0 };
+      const counts = { lignes: 0, polygones: 0, points: 0, textes: 0, cats: 0, barbules: 0 };
       const add = async (geom, prefix, prj) => {
-        counts.lignes += geom.lines.length; counts.polygones += geom.polys.length;
+        counts.lignes += geom.lines.length; counts.polygones += geom.polys.length; counts.barbules += geom.attached;
         for (const p of geom.points) counts[p.attrs.TYPE === 'TEXTE' ? 'textes' : 'points']++;
         const { files, cats } = buildShapefiles(geom, prefix, prj);
         counts.cats += cats;
@@ -426,18 +527,18 @@ export function mount(container, ctx) {
       if (perPage) {
         for (let i = 0; i < pages.length; i++) {
           const g = geoOf[i];
-          await add(collect([pages[i]], () => g ? g.T : (x, y) => [x, y], layerName, () => i + 1), `${base}-page-${i + 1}`, g?.prj);
+          await add(collect([pages[i]], () => g ? g.T : (x, y) => [x, y], { layerName, attach, pageNo: () => i + 1 }), `${base}-page-${i + 1}`, g?.prj);
         }
         const n = geoOf.filter(Boolean).length;
         geoNote = n ? `${n}/${pages.length} page${n > 1 ? 's' : ''} géoréférencée${n > 1 ? 's' : ''} (${geoOf.find(Boolean).crs})` : null;
       } else if (geoOf.every(Boolean)) {
-        await add(collect(pages, (i) => geoOf[i].T, layerName), base, geoOf[0].prj);
+        await add(collect(pages, (i) => geoOf[i].T, { layerName, attach }), base, geoOf[0].prj);
         geoNote = `géoréférencé (${geoOf[0].crs})`;
       } else {
         // Pages côte à côte comme dans le DXF, pour qu'elles ne se superposent pas.
         let x0 = 0;
         const offs = pages.map((p) => { const off = x0; x0 += p.w + Math.max(10, p.w * 0.05); return off; });
-        await add(collect(pages, (i) => (x, y) => [x + offs[i], y], layerName), base, null);
+        await add(collect(pages, (i) => (x, y) => [x + offs[i], y], { layerName, attach }), base, null);
         geoNote = geoOf.some(Boolean) ? 'géoréférencement ignoré : toutes les pages ne l\'ont pas, choisissez « un jeu par page »' : null;
       }
       const blob = zip.finish();
@@ -450,7 +551,7 @@ export function mount(container, ctx) {
       const coords = geoNote && !/ignoré/.test(geoNote)
         ? `Coordonnées réelles : ${geoNote}${geoOf.some((g) => g && !g.prj) ? ', sans .prj (projection non lue)' : ', .prj inclus'}.`
         : `Aucun géoréférencement exploitable${geoNote ? ` (${geoNote})` : ''} : coordonnées en millimètres sur le papier, origine en bas à gauche, sans .prj.`;
-      ui.setStatus(`${outName} : ${counts.lignes} lignes, ${counts.polygones} polygones, ${counts.points} points, ${counts.textes} textes, en ${counts.cats} jeux de Shapefiles${Object.keys(layerName).length ? ' (par calque du PDF)' : ' (PDF sans calques)'} · ${fmtSize(blob.size)}. ${coords}`, 'success');
+      ui.setStatus(`${outName} : ${counts.lignes} lignes, ${counts.polygones} polygones, ${counts.points} points, ${counts.textes} textes, en ${counts.cats} jeux de Shapefiles${Object.keys(layerName).length ? ' (par calque du PDF)' : ' (PDF sans calques)'}${counts.barbules ? `, ${counts.barbules} barbules rangées avec leur ligne` : ''} · ${fmtSize(blob.size)}. ${coords}`, 'success');
       ctx?.toast?.('Shapefiles générés.');
     } catch (err) {
       showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, 'Conversion impossible.');

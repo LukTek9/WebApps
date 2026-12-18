@@ -8,6 +8,8 @@
  * 3. PDF de 2 pages, option « un jeu par page » → un jeu de fichiers par page.
  * 4. Découpage : sans calque, un seul jeu par type (couleur, épaisseur, tirets en attributs) ;
  *    avec calques OCG, un jeu par calque et par type (attribut CALQUE).
+ * 5. Barbules : traits courts accrochés à la ligne d'un autre calque rangés dans son fichier (CALQUE d'origine
+ *    gardé) ; trait isolé et trait touchant seulement une grille restent dans leur calque ; option décochée = aucun rattachement.
  * Nécessite le réseau (pdf.js chargé depuis le CDN, comme dans l'outil). Échec : code 1.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -146,7 +148,7 @@ const failures = [];
 const check = (ok, msg) => { console.log(`${ok ? 'OK ' : 'KO '} ${msg}`); if (!ok) failures.push(msg); };
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
-async function convert(name, bytes, split = 'one') {
+async function convert(name, bytes, split = 'one', attach = true) {
   await evaluate(`(() => {
     window.__dl = [];
     if (!window.__hooked) {
@@ -156,6 +158,7 @@ async function convert(name, bytes, split = 'one') {
       HTMLAnchorElement.prototype.click = function () {};
     }
     document.querySelector('[data-role="split"]').value = '${split}';
+    document.querySelector('[data-role="attach"]').checked = ${attach};
     const input = document.querySelector('[data-dropzone="pdf"] input[type=file]');
     const dt = new DataTransfer();
     dt.items.add(new File([Uint8Array.from(atob('${bytes.toString('base64')}'), (c) => c.charCodeAt(0))], '${name}', { type: 'application/pdf' }));
@@ -170,6 +173,22 @@ async function convert(name, bytes, split = 'one') {
   }))()`);
   return { zips: r.zips.map((z) => unzip(Buffer.from(z, 'base64'))), status: r.status };
 }
+
+// Talus : ligne HAUT (calque 6), 8 barbules accrochées + 1 isolée + 1 sur la grille (calque 7 BARB), grille (calque 8),
+// 6 tirets posés sur la ligne HAUT (calque 9 TIRETS : pas des barbules).
+const TALUS = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R 8 0 R 9 0 R] /D << /ON [6 0 R 7 0 R 8 0 R 9 0 R] >> >> >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /Properties << /H 6 0 R /B 7 0 R /G 8 0 R /T 9 0 R >> >> /Contents 4 0 R >>',
+  stream([
+    '/OC /H BDC 1 0 0 RG 1 w 100 100 m 400 100 l 400 300 l S EMC',
+    `/OC /B BDC 0 G 0.7 w ${[110, 140, 170, 200, 230, 260, 290, 320].map((x) => `${x} 100 m ${x} 94 l S`).join(' ')} 50 600 m 50 594 l S 200 500 m 200 494 l S EMC`,
+    '/OC /G BDC 0.5 G 0.3 w 0 500 m 595 500 l S EMC',
+    `/OC /T BDC 0 0 1 RG 0.5 w ${[120, 160, 200, 240, 280, 320].map((x) => `${x} 100 m ${x + 8} 100 l S`).join(' ')} EMC`,
+  ].join('\n')),
+  FONT,
+  '<< /Type /OCG /Name (HAUT) >>', '<< /Type /OCG /Name (BARB) >>', '<< /Type /OCG /Name (GRILLE) >>', '<< /Type /OCG /Name (TIRETS) >>',
+]);
 
 /** Jeux du ZIP par type : { lignes: { type, cats: { calque ou '': jeu }, recs, rows, bbox } }, chaque jeu validé. */
 function layers(files, prefix) {
@@ -261,6 +280,24 @@ try {
     check(cats('polygones') === 'Routes' && cats('points') === 'Routes', 'aplat et texte du calque Routes');
     check(/par calque du PDF/.test(o.status), 'interface : catégories par calque signalées');
   } else check(false, 'PDF à calques : un ZIP');
+
+  // 5. Barbules.
+  const k = await convert('talus.pdf', TALUS);
+  if (k.zips.length) {
+    const c = layers(k.zips[0], 'talus').lignes.cats;
+    const n = (l) => c[l]?.recs.length ?? 0;
+    console.log('   lignes par fichier :', Object.keys(c).sort().map((l) => `${l}=${n(l)}`).join(' '));
+    check(n('HAUT') === 9 && c.HAUT.rows.filter((r) => r.CALQUE === 'BARB').length === 8, '8 barbules rangées dans le fichier HAUT, CALQUE BARB gardé');
+    check(n('BARB') === 2 && n('GRILLE') === 1, 'trait isolé et trait sur la grille restent dans BARB');
+    check(n('TIRETS') === 6, 'tirets posés le long de la ligne : pas rattachés');
+    check(c.HAUT.rows.find((r) => r.CALQUE === 'BARB').COULEUR === '#000000', 'barbule : sa propre couleur');
+    check(/8 barbules rangées/.test(k.status), 'interface : barbules rattachées signalées');
+  } else check(false, 'talus : un ZIP');
+  const k2 = await convert('talus.pdf', TALUS, 'one', false);
+  if (k2.zips.length) {
+    const c = layers(k2.zips[0], 'talus').lignes.cats;
+    check(c.BARB?.recs.length === 10 && c.HAUT?.recs.length === 1, 'option décochée : barbules dans leur calque');
+  }
 } catch (e) {
   failures.push(e.message); console.error('KO', e.message);
 } finally {
