@@ -1,6 +1,7 @@
 /**
  * sw.js — Cache hors ligne.
- * Stratégie : cache d'abord, puis mise à jour en arrière-plan (stale-while-revalidate).
+ * Stratégie : fichiers du site = réseau d'abord en contournant le cache HTTP (comme Ctrl+Maj+R), cache en secours hors ligne ;
+ * bibliothèques CDN versionnées = cache d'abord, mise à jour en arrière-plan.
  * - Coquille de l'app pré-cachée à l'installation (accueil utilisable hors ligne).
  * - Modules d'outils et bibliothèques CDN mis en cache au premier usage : un outil déjà ouvert
  *   une fois fonctionne ensuite hors ligne.
@@ -8,7 +9,7 @@
  *   qui restent dépendants du réseau.
  * Publier une nouvelle version du site : incrémenter VERSION (les anciens caches sont supprimés).
  */
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `webapp-tools-${VERSION}`;
 
 const SHELL = [
@@ -57,12 +58,15 @@ self.addEventListener('fetch', (event) => {
   // Navigation (avec ou sans ?meet=…) : la page unique, quelle que soit la requête.
   const key = request.mode === 'navigate' ? './' : request;
 
+  const own = new URL(request.url).origin === self.location.origin;
   event.respondWith(caches.open(CACHE).then(async (cache) => {
     const cached = await cache.match(key, { ignoreSearch: request.mode === 'navigate' });
-    const update = fetch(request).then((response) => {
+    // cache: 'reload' = rechargement forcé (ignore le cache HTTP du navigateur), seulement pour nos fichiers.
+    const update = fetch(request, own ? { cache: 'reload' } : undefined).then((response) => {
       if ((response.ok && !response.redirected) || response.type === 'opaque') cache.put(key, response.clone());
       return response;
     });
+    if (own) return update.catch(() => cached || Response.error()); // hors ligne : copie en cache
     if (cached) {
       event.waitUntil(update.catch(() => {})); // mise à jour silencieuse, hors ligne compris
       return cached;
