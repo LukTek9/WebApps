@@ -60,15 +60,17 @@ function bezier(p0, p1, p2, p3, out) {
   }
 }
 
-/** Géométrie + texte d'une page, en mm, origine en bas à gauche (y vers le haut). */
+/** Géométrie + texte d'une page, en mm, origine en bas à gauche (y vers le haut). dash : motif de tirets en mm ; layer : id du calque OCG. */
 export async function extractPage(pdfjs, page) {
   const viewport = page.getViewport({ scale: 1 });
   const { Util, OPS } = pdfjs;
   const H = viewport.height;
   const ops = await page.getOperatorList();
 
-  let gs = { ctm: [1, 0, 0, 1, 0, 0], fill: [0, 0, 0], stroke: [0, 0, 0], lw: 1 };
+  let gs = { ctm: [1, 0, 0, 1, 0, 0], fill: [0, 0, 0], stroke: [0, 0, 0], lw: 1, dash: [] };
   const stack = [];
+  const marked = []; // contenu marqué ouvert : id OCG ou null
+  const layerNow = () => { for (let k = marked.length - 1; k >= 0; k--) if (marked[k]) return marked[k]; return null; };
   let subpaths = []; // tracé courant : [{ pts, closed }] en coordonnées utilisateur
   const paths = [];
   const colorStream = [];
@@ -91,6 +93,8 @@ export async function extractPage(pdfjs, page) {
         stroke: stroke ? gs.stroke : null,
         fill: doFill ? gs.fill : null,
         lw: stroke ? gs.lw * scale * MM : 0,
+        dash: stroke && gs.dash.some((d) => d > 0) ? gs.dash.map((d) => d * scale * MM) : null,
+        layer: layerNow(),
       });
     }
     subpaths = [];
@@ -107,7 +111,16 @@ export async function extractPage(pdfjs, page) {
       case OPS.setFillRGBColor: gs.fill = rgbOf(args); break;
       case OPS.setStrokeRGBColor: gs.stroke = rgbOf(args); break;
       case OPS.setLineWidth: gs.lw = args[0]; break;
-      case OPS.setGState: for (const [k, v] of args[0] || []) if (k === 'LW') gs.lw = v; break;
+      case OPS.setDash: gs.dash = Array.isArray(args?.[0]) ? args[0] : []; break;
+      case OPS.setGState:
+        for (const [k, v] of args[0] || []) {
+          if (k === 'LW') gs.lw = v;
+          else if (k === 'D') gs.dash = Array.isArray(v?.[0]) ? v[0] : [];
+        }
+        break;
+      case OPS.beginMarkedContentProps: marked.push(args?.[0] === 'OC' ? (args[1]?.id || args[1]?.ids?.[0] || null) : null); break;
+      case OPS.beginMarkedContent: marked.push(null); break;
+      case OPS.endMarkedContent: marked.pop(); break;
       case OPS.constructPath: {
         const [sub, coords] = args;
         let k = 0, cur = null;
@@ -138,7 +151,7 @@ export async function extractPage(pdfjs, page) {
       case OPS.endPath: subpaths = []; break; // tracé de découpe, non dessiné
       case OPS.showText: case OPS.showSpacedText:
         for (const gl of args[0] || []) {
-          if (gl && typeof gl === 'object' && gl.unicode) for (const ch of gl.unicode) if (/\S/.test(ch)) colorStream.push([ch, gs.fill]);
+          if (gl && typeof gl === 'object' && gl.unicode) for (const ch of gl.unicode) if (/\S/.test(ch)) colorStream.push([ch, gs.fill, layerNow()]);
         }
         break;
       case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageMaskXObject: images++; break;
@@ -156,14 +169,14 @@ export async function extractPage(pdfjs, page) {
     const size = Math.hypot(tx[2], tx[3]);
     if (size < 0.5) continue;
     const first = it.str.match(/\S/)[0];
-    let color = [0, 0, 0];
+    let color = [0, 0, 0], layer = null;
     for (let k = cursor; k < Math.min(colorStream.length, cursor + 40); k++) {
-      if (colorStream[k][0] === first) { color = colorStream[k][1]; cursor = k; break; }
+      if (colorStream[k][0] === first) { [, color, layer] = colorStream[k]; cursor = k; break; }
     }
     cursor += it.str.replace(/\s/g, '').length;
     texts.push({
       str: it.str, x: tx[4] * MM, y: (H - tx[5]) * MM, h: size * TEXT_CAP * MM,
-      rot: (Math.atan2(-tx[1], tx[0]) * 180) / Math.PI, color,
+      rot: (Math.atan2(-tx[1], tx[0]) * 180) / Math.PI, color, layer,
     });
   }
 
