@@ -21,7 +21,7 @@ const GEOGCS = {
   4269: `GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],${DEG}`,
 };
 const EMPTY_PREVIEW = '<div class="doc2pdf-empty">L\'aperçu du dessin apparaîtra après conversion</div>';
-const NOTE = 'Pour plans et cartes vectoriels. Un Shapefile (.shp, .shx, .dbf) par type de géométrie — lignes, polygones (formes fermées), points, les textes étant des points avec leur contenu dans l\'attribut TEXTE — et par catégorie : calque du PDF s\'il en a, sinon couleur, épaisseur (arrondie à la plume ISO) et tirets ; au-delà de 40 catégories par type, le reste va dans « autres ». Attributs : CALQUE, COULEUR, EPAISSEUR (mm), TIRETS. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
+const NOTE = 'Pour plans et cartes vectoriels. Un Shapefile (.shp, .shx, .dbf) par type de géométrie — lignes, polygones (formes fermées), points, les textes étant des points avec leur contenu dans l\'attribut TEXTE — et par calque du PDF s\'il en a. Couleur, épaisseur et tirets restent en attributs (CALQUE, COULEUR, CONTOUR, EPAISSEUR en mm, TIRETS) pour filtrer et styliser dans le SIG. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
 
 let state = null;
 
@@ -143,18 +143,6 @@ function pageGeo(geo, page) {
 /* ---------- Géométries ---------- */
 
 const hex = (c) => (c ? `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}` : '');
-const PENS = [0.05, 0.09, 0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1, 1.4, 2]; // plumes ISO : épaisseurs proches regroupées
-const pen = (mm) => PENS.reduce((a, b) => (Math.abs(b - mm) < Math.abs(a - mm) ? b : a));
-const NAMED = [['noir', [0, 0, 0]], ['gris', [128, 128, 128]], ['blanc', [255, 255, 255]], ['rouge', [220, 30, 30]], ['orange', [255, 140, 0]],
-  ['jaune', [240, 220, 0]], ['vert', [30, 160, 50]], ['cyan', [0, 190, 220]], ['bleu', [30, 60, 220]], ['violet', [130, 50, 190]],
-  ['magenta', [230, 0, 200]], ['marron', [140, 80, 30]]];
-/** « rouge-ff0000 » : nom lisible + hex, pour que deux nuances ne se confondent pas. */
-const colorName = (c) => {
-  if (!c) return 'aucune';
-  let best = NAMED[0][0], d = Infinity;
-  for (const [n, [r, g, b]] of NAMED) { const e = (r - c[0]) ** 2 + (g - c[1]) ** 2 + (b - c[2]) ** 2; if (e < d) { d = e; best = n; } }
-  return `${best}-${hex(c).slice(1)}`;
-};
 /** Motif de tirets → plein, tirets, pointilles ou mixte (trait d'axe). */
 export function dashKind(dash, lw) {
   if (!dash || !dash.some((d) => d > 0)) return 'plein';
@@ -162,11 +150,9 @@ export function dashKind(dash, lw) {
   const small = on.filter((d) => d <= dot).length;
   return small === on.length ? 'pointilles' : small ? 'mixte' : 'tirets';
 }
-const fmtMm = (mm) => `${pen(mm)}mm`;
 
 /**
- * Pages → { lines, polys, points } ; chaque forme a ses attributs et sa catégorie `cat` :
- * le calque OCG du PDF s'il existe, sinon son style (couleur, épaisseur, tirets).
+ * Pages → { lines, polys, points } ; chaque forme a ses attributs, dont CALQUE (calque OCG du PDF ou '').
  * place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; layerName : id OCG → nom.
  */
 function collect(pages, place, layerName = {}, pageNo = (i) => i + 1) {
@@ -180,7 +166,7 @@ function collect(pages, place, layerName = {}, pageNo = (i) => i + 1) {
       const CALQUE = calque(path.layer);
       if (maxX - minX < DOT && maxY - minY < DOT) {
         const c = path.fill || path.stroke;
-        points.push({ pts: [T(path.pts[0][0], path.pts[0][1])], cat: CALQUE || colorName(c), attrs: { PAGE, CALQUE, TYPE: 'POINT', TEXTE: '', COULEUR: hex(c) } });
+        points.push({ pts: [T(path.pts[0][0], path.pts[0][1])], attrs: { PAGE, CALQUE, TYPE: 'POINT', TEXTE: '', COULEUR: hex(c) } });
         continue;
       }
       const TIRETS = path.stroke ? dashKind(path.dash, path.lw) : '';
@@ -192,16 +178,15 @@ function collect(pages, place, layerName = {}, pageNo = (i) => i + 1) {
           if (area > 0) pts.reverse(); // area > 0 = sens trigonométrique ; anneau extérieur ESRI : sens horaire
           const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
           if (fx !== lx || fy !== ly) pts.push([fx, fy]);
-          const style = path.fill ? `rempli_${colorName(path.fill)}` : `contour_${colorName(path.stroke)}_${fmtMm(path.lw)}_${TIRETS}`;
-          polys.push({ pts, cat: CALQUE || style, attrs: { PAGE, CALQUE, COULEUR: hex(path.fill || path.stroke), CONTOUR: hex(path.stroke), EPAISSEUR: path.lw, TIRETS } });
+          polys.push({ pts, attrs: { PAGE, CALQUE, COULEUR: hex(path.fill || path.stroke), CONTOUR: hex(path.stroke), EPAISSEUR: path.lw, TIRETS } });
           continue;
         }
       }
-      lines.push({ pts, cat: CALQUE || `${colorName(path.stroke || path.fill)}_${fmtMm(path.lw)}_${TIRETS || 'plein'}`, attrs: { PAGE, CALQUE, COULEUR: hex(path.stroke || path.fill), EPAISSEUR: path.lw, TIRETS: TIRETS || 'plein' } });
+      lines.push({ pts, attrs: { PAGE, CALQUE, COULEUR: hex(path.stroke || path.fill), EPAISSEUR: path.lw, TIRETS: TIRETS || 'plein' } });
     }
     for (const t of p.texts) {
       const CALQUE = calque(t.layer);
-      points.push({ pts: [T(t.x, t.y)], cat: CALQUE || `textes_${colorName(t.color)}`, attrs: { PAGE, CALQUE, TYPE: 'TEXTE', TEXTE: t.str, COULEUR: hex(t.color), HAUTEUR: t.h, ANGLE: t.rot } });
+      points.push({ pts: [T(t.x, t.y)], attrs: { PAGE, CALQUE, TYPE: 'TEXTE', TEXTE: t.str, COULEUR: hex(t.color), HAUTEUR: t.h, ANGLE: t.rot } });
     }
   });
   return { lines, polys, points };
@@ -292,33 +277,22 @@ const LAYERS = [
   ['polys', 'polygones', 5, [['PAGE', 'N', 4, 0], CALQUE_F, ['COULEUR', 'C', 7, 0], ['CONTOUR', 'C', 7, 0], ['EPAISSEUR', 'N', 10, 3], ['TIRETS', 'C', 10, 0]]],
   ['points', 'points', 1, [['PAGE', 'N', 4, 0], CALQUE_F, ['TYPE', 'C', 5, 0], ['TEXTE', 'C', 254, 0], ['COULEUR', 'C', 7, 0], ['HAUTEUR', 'N', 10, 3], ['ANGLE', 'N', 10, 3]]],
 ];
-const MAX_CATS = 40; // par type : au-delà, les catégories les moins fournies vont dans « autres »
+
 /** Nom de fichier sûr partout (sans accents ni caractères spéciaux). */
 const safe = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9.,-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'sans-nom';
 
-/** Regroupe par catégorie (plafonnée) → [[nom, enregistrements]], les plus fournies d'abord. */
-export function groupByCat(recs, max = MAX_CATS) {
-  const by = new Map();
-  for (const r of recs) { const k = r.cat || 'autres'; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
-  const sorted = [...by.entries()].sort((a, b) => b[1].length - a[1].length);
-  if (sorted.length > max) {
-    const rest = [];
-    for (const [, list] of sorted.splice(max - 1)) for (const r of list) rest.push(r);
-    const autres = sorted.find(([k]) => k === 'autres');
-    if (autres) for (const r of rest) autres[1].push(r); else sorted.push(['autres', rest]);
-  }
-  return sorted;
-}
-
-/** Géométries → { files: { nom: Uint8Array|string }, cats } : un jeu de fichiers par type et par catégorie. */
+/** Géométries → { files: { nom: Uint8Array|string }, cats } : un jeu de fichiers par type et par calque du PDF. */
 export function buildShapefiles(geom, prefix, prj) {
   const files = {};
   let cats = 0;
   for (const [key, suffix, type, fields] of LAYERS) {
     const used = new Set();
-    for (const [cat, recs] of groupByCat(geom[key])) {
-      let name = `${prefix}_${suffix}_${safe(cat)}`;
-      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${prefix}_${suffix}_${safe(cat)}-${n}`;
+    const byLayer = new Map();
+    for (const r of geom[key]) { const k = r.attrs.CALQUE; if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(r); }
+    for (const [layer, recs] of byLayer) {
+      const stem = layer ? `${prefix}_${suffix}_${safe(layer)}` : `${prefix}_${suffix}`;
+      let name = stem;
+      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${stem}-${n}`;
       used.add(name.toLowerCase());
       const { shp, shx } = writeShp(type, recs);
       files[`${name}.shp`] = shp;
@@ -476,7 +450,7 @@ export function mount(container, ctx) {
       const coords = geoNote && !/ignoré/.test(geoNote)
         ? `Coordonnées réelles : ${geoNote}${geoOf.some((g) => g && !g.prj) ? ', sans .prj (projection non lue)' : ', .prj inclus'}.`
         : `Aucun géoréférencement exploitable${geoNote ? ` (${geoNote})` : ''} : coordonnées en millimètres sur le papier, origine en bas à gauche, sans .prj.`;
-      ui.setStatus(`${outName} : ${counts.lignes} lignes, ${counts.polygones} polygones, ${counts.points} points, ${counts.textes} textes, en ${counts.cats} jeux de Shapefiles${Object.keys(layerName).length ? ' (par calque du PDF)' : ' (par couleur, épaisseur et tirets)'} · ${fmtSize(blob.size)}. ${coords}`, 'success');
+      ui.setStatus(`${outName} : ${counts.lignes} lignes, ${counts.polygones} polygones, ${counts.points} points, ${counts.textes} textes, en ${counts.cats} jeux de Shapefiles${Object.keys(layerName).length ? ' (par calque du PDF)' : ' (PDF sans calques)'} · ${fmtSize(blob.size)}. ${coords}`, 'success');
       ctx?.toast?.('Shapefiles générés.');
     } catch (err) {
       showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, 'Conversion impossible.');

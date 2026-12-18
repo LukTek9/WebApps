@@ -6,8 +6,8 @@
  * 2. Même dessin en GeoPDF (/VP /Measure GPTS/LPTS, EPSG 4326, dictionnaire dans un flux d'objets
  *    compressé) → coordonnées lon/lat attendues et .prj WGS 84.
  * 3. PDF de 2 pages, option « un jeu par page » → un jeu de fichiers par page.
- * 4. Catégories : sans calque, un jeu par couleur / épaisseur / tirets ; avec calques OCG, un jeu par calque
- *    (attribut CALQUE) ; plafond du nombre de catégories (« autres »).
+ * 4. Découpage : sans calque, un seul jeu par type (couleur, épaisseur, tirets en attributs) ;
+ *    avec calques OCG, un jeu par calque et par type (attribut CALQUE).
  * Nécessite le réseau (pdf.js chargé depuis le CDN, comme dans l'outil). Échec : code 1.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -171,16 +171,16 @@ async function convert(name, bytes, split = 'one') {
   return { zips: r.zips.map((z) => unzip(Buffer.from(z, 'base64'))), status: r.status };
 }
 
-/** Jeux du ZIP par type : { lignes: { type, cats: { catégorie: jeu }, recs, rows, bbox } }, chaque jeu validé. */
+/** Jeux du ZIP par type : { lignes: { type, cats: { calque ou '': jeu }, recs, rows, bbox } }, chaque jeu validé. */
 function layers(files, prefix) {
   const out = {};
   for (const n of Object.keys(files)) {
-    const m = n.slice(prefix.length).match(/^_(lignes|polygones|points)_(.+)\.shp$/);
+    const m = n.slice(prefix.length).match(/^_(lignes|polygones|points)(?:_(.+))?\.shp$/);
     if (!n.startsWith(prefix) || !m) continue;
     const b = n.slice(0, -4), sf = readShapefile(files[`${b}.shp`], files[`${b}.shx`], files[`${b}.dbf`]);
     const t = out[m[1]] ||= { type: sf.type, cats: {}, recs: [], rows: [], bbox: [Infinity, Infinity, -Infinity, -Infinity] };
     if (t.type !== sf.type) throw new Error(`${n} : type ${sf.type} ≠ ${t.type}`);
-    t.cats[m[2]] = sf;
+    t.cats[m[2] || ''] = sf;
     for (const r of sf.recs) t.recs.push(r);
     for (const r of sf.rows) t.rows.push(r);
     t.bbox = [Math.min(t.bbox[0], sf.bbox[0]), Math.min(t.bbox[1], sf.bbox[1]), Math.max(t.bbox[2], sf.bbox[2]), Math.max(t.bbox[3], sf.bbox[3])];
@@ -217,18 +217,17 @@ try {
     check(L.lignes?.type === 3 && L.lignes.recs.length === 4, 'lignes : PolyLine, 3 traits rouges + courbe');
     check(L.polygones?.type === 5 && L.polygones.recs.length === 2, 'polygones : Polygon, rectangle + aplat (blanc ignoré)');
     check(L.points?.type === 1 && L.points.recs.length === 2, 'points : Point, point + texte');
-    const cats = (t) => Object.keys(L[t]?.cats || {}).sort().join(' ');
-    console.log('   catégories :', cats('lignes'), '|', cats('polygones'), '|', cats('points'));
-    check(cats('lignes') === 'bleu-0000ff_0.35mm_plein rouge-ff0000_0.7mm_plein rouge-ff0000_0.7mm_pointilles rouge-ff0000_0.7mm_tirets', 'lignes séparées par couleur, épaisseur (plume ISO) et tirets');
-    check(/^contour_bleu-0000ff_0.18mm_plein rempli_vert-00[78][0f]00$/.test(cats('polygones')), 'polygones séparés : contour / remplissage');
-    check(cats('points') === 'noir-000000 textes_noir-000000', 'points et textes séparés');
-    check(L.lignes.cats['rouge-ff0000_0.7mm_tirets'].rows[0].TIRETS === 'tirets' && near(L.lignes.cats['rouge-ff0000_0.7mm_tirets'].rows[0].EPAISSEUR, 2 * MM, 1e-3), 'attributs TIRETS et EPAISSEUR');
-    const red = L.lignes.cats['rouge-ff0000_0.7mm_plein']?.recs[0];
+    check(['lignes', 'polygones', 'points'].every((t) => Object.keys(L[t].cats).join() === ''), 'sans calques : un seul jeu par type');
+    const attr = (k) => L.lignes.rows.map((r) => r[k]).sort().join(' ');
+    check(attr('TIRETS') === 'plein plein pointilles tirets' && attr('COULEUR') === '#0000ff #ff0000 #ff0000 #ff0000', `attributs TIRETS et COULEUR (${attr('TIRETS')} / ${attr('COULEUR')})`);
+    const dashed = L.lignes.rows.find((r) => r.TIRETS === 'tirets');
+    check(near(dashed.EPAISSEUR, 2 * MM, 1e-3), 'attribut EPAISSEUR en mm');
+    const red = L.lignes.recs[L.lignes.rows.findIndex((r) => r.COULEUR === '#ff0000' && r.TIRETS === 'plein')];
     check(red && near(red[0][0], 50 * MM, 1e-3) && near(red[0][1], 50 * MM, 1e-3), 'unités brutes : mm sur papier, Y vers le haut');
     const txt = L.points.rows.find((r) => r.TYPE === 'TEXTE');
     check(txt?.TEXTE === 'Plan d\'étage', `attribut TEXTE en UTF-8 (${txt?.TEXTE})`);
     check(L.lignes.rows[0].COULEUR === '#ff0000', 'attribut COULEUR');
-    check(!Object.keys(f).some((n) => n.endsWith('.prj')) && f['plan_lignes_rouge-ff0000_0.7mm_plein.cpg']?.toString() === 'UTF-8', 'pas de .prj, .cpg UTF-8');
+    check(!Object.keys(f).some((n) => n.endsWith('.prj')) && f['plan_lignes.cpg']?.toString() === 'UTF-8', 'pas de .prj, .cpg UTF-8');
     check(/millimètres sur le papier/.test(p.status), 'interface : absence de géoréférencement signalée');
     if (args.save) { mkdirSync(args.save, { recursive: true }); for (const [n, b] of Object.entries(f)) writeFileSync(join(args.save, n), b); writeFileSync(join(args.save, 'geo.pdf'), GEO); }
   }
@@ -238,34 +237,30 @@ try {
   check(g.zips.length === 1, 'GeoPDF : un ZIP');
   if (g.zips.length) {
     const f = g.zips[0], L = layers(f, 'carte');
-    const red = L.lignes.cats['rouge-ff0000_0.7mm_plein']?.recs[0];
+    const red = L.lignes.recs[L.lignes.rows.findIndex((r) => r.COULEUR === '#ff0000' && r.TIRETS === 'plein')];
     check(red && near(red[0][0], 2 + 50 / 595) && near(red[0][1], 48 + 50 / 842) && near(red[1][0], 2 + 300 / 595), `GeoPDF : lon/lat attendues (${red?.[0]})`);
     check(L.lignes.bbox[0] > 2 && L.lignes.bbox[2] < 3 && L.lignes.bbox[1] > 48 && L.lignes.bbox[3] < 49, 'GeoPDF : emprise dans [2,3]×[48,49]');
-    check(/WGS_1984/.test(f['carte_points_noir-000000.prj']?.toString() || ''), 'GeoPDF : .prj WGS 84 par couche');
+    check(/WGS_1984/.test(f['carte_points.prj']?.toString() || ''), 'GeoPDF : .prj WGS 84 par couche');
     check(/Coordonnées réelles/.test(g.status), 'interface : géoréférencement signalé');
   }
 
   // 3. Deux pages, un jeu par page.
   const t = await convert('deux.pdf', TWO, 'pages');
   const names = Object.keys(t.zips[0] || {});
-  check(t.zips.length === 1 && names.some((n) => n.startsWith('deux-page-1_lignes_')) && names.includes('deux-page-2_points_textes_noir-000000.dbf'), 'un jeu par page dans le ZIP');
+  check(t.zips.length === 1 && names.includes('deux-page-1_lignes.shp') && names.includes('deux-page-2_points.dbf'), 'un jeu par page dans le ZIP');
   if (names.length) layers(t.zips[0], 'deux-page-2');
 
   // 4. Calques OCG.
   const o = await convert('calques.pdf', OCG);
   if (o.zips.length) {
     const L = layers(o.zips[0], 'calques');
-    const cats = (t) => Object.keys(L[t]?.cats || {}).sort().join(' ');
-    console.log('   catégories :', cats('lignes'), '|', cats('polygones'), '|', cats('points'));
-    check(cats('lignes') === 'Batiments noir-000000_0.35mm_plein' && L.lignes.cats.Batiments.recs.length === 2, 'calque OCG = une catégorie (2 styles dedans), hors calque par style');
+    const cats = (t) => Object.keys(L[t]?.cats || {}).sort().join('|');
+    console.log('   calques :', cats('lignes'), '/', cats('polygones'), '/', cats('points'));
+    check(cats('lignes') === '|Batiments' && L.lignes.cats.Batiments.recs.length === 2 && L.lignes.cats[''].recs.length === 1, 'un jeu par calque (2 styles dans Bâtiments), un jeu hors calque');
     check(L.lignes.cats.Batiments.rows.every((r) => r.CALQUE === 'Bâtiments') && L.lignes.cats.Batiments.rows.some((r) => r.TIRETS === 'tirets'), 'attribut CALQUE (accents) et TIRETS');
     check(cats('polygones') === 'Routes' && cats('points') === 'Routes', 'aplat et texte du calque Routes');
     check(/par calque du PDF/.test(o.status), 'interface : catégories par calque signalées');
   } else check(false, 'PDF à calques : un ZIP');
-
-  // Plafond des catégories.
-  const capped = await evaluate(`import('/js/tools/pdf/pdf-to-shp.js').then((m) => m.groupByCat(Array.from({ length: 90 }, (_, i) => ({ cat: 'c' + (i % 45) })), 40).map(([k, l]) => k + ':' + l.length))`);
-  check(capped.length === 40 && capped.at(-1) === 'autres:12' && capped.slice(0, 39).every((c) => c.endsWith(':2')), `plafond : 40 catégories dont « autres » (${capped.at(-1)})`);
 } catch (e) {
   failures.push(e.message); console.error('KO', e.message);
 } finally {
