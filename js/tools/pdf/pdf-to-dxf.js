@@ -8,6 +8,7 @@
  */
 import { bindDropzone, createDropzone, createSecurityUI, showError } from '../shared/security-tool-ui.js';
 import { loadScriptLib } from '../shared/dom-to-pdf.js';
+import { ZipWriter } from '../video/editor/export/formats.js';
 
 const PDFJS_VERSION = '3.11.174';
 const PDFJS_LIB = {
@@ -363,6 +364,14 @@ export function mount(container, ctx) {
           </div>
           <button type="button" class="btn-remove-file" data-role="clear"><i data-lucide="trash-2"></i> Retirer</button>
         </div>
+        <div class="img2pdf-options">
+          <label>Fichiers produits
+            <select data-role="split">
+              <option value="one">Un seul fichier pour toutes les pages</option>
+              <option value="pages">Un fichier par page (ZIP si plusieurs pages)</option>
+            </select>
+          </label>
+        </div>
         <button type="button" class="btn-primary doc2pdf-convert" data-role="convert" disabled>
           <i data-lucide="download"></i><span>Convertir et télécharger le .dxf</span>
         </button>
@@ -385,6 +394,7 @@ export function mount(container, ctx) {
     }
     convertBtn.disabled = !has || state.busy;
     clearBtn.disabled = state.busy;
+    $('split').disabled = state.busy;
     dz?.setDisabled(state.busy);
   };
   const reset = () => { ui.setStatus(''); preview.innerHTML = EMPTY_PREVIEW; };
@@ -434,14 +444,34 @@ export function mount(container, ctx) {
       }
 
       label.textContent = 'Écriture du DXF…';
-      const { dxf, counts } = buildDxf(pages);
-      if (!state?.mounted) return;
-      const outName = `${file.name.replace(/\.pdf$/i, '') || 'dessin'}.dxf`;
-      ui.download(dxf, outName, 'application/dxf');
+      const base = file.name.replace(/\.pdf$/i, '') || 'dessin';
+      const perPage = $('split').value === 'pages' && pages.length > 1;
+      let outName, size;
+      const counts = { LINE: 0, LWPOLYLINE: 0, HATCH: 0, TEXT: 0 };
+      if (perPage) {
+        // Une page = un DXF (calque PAGE_1), réunis dans un ZIP.
+        const zip = new ZipWriter();
+        for (let i = 0; i < pages.length; i++) {
+          const r = buildDxf([pages[i]]);
+          for (const k in counts) counts[k] += r.counts[k];
+          await zip.add(`${base}-page-${i + 1}.dxf`, new Blob([r.dxf]));
+        }
+        const blob = zip.finish();
+        if (!state?.mounted) return;
+        outName = `${base}-pages-dxf.zip`; size = blob.size;
+        ui.download(blob, outName, 'application/zip');
+      } else {
+        const r = buildDxf(pages);
+        if (!state?.mounted) return;
+        Object.assign(counts, r.counts);
+        outName = pages.length === 1 && $('split').value === 'pages' ? `${base}-page-1.dxf` : `${base}.dxf`;
+        size = r.dxf.length;
+        ui.download(r.dxf, outName, 'application/dxf');
+      }
       preview.innerHTML = `<div class="doc2pdf-grid pdf2dxf-grid">${pages.map((p, i) => `
         <figure class="doc2pdf-page">${previewSvg(p)}<figcaption>Calque PAGE_${i + 1}</figcaption></figure>`).join('')}</div>`;
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
-      ui.setStatus(`${outName} : ${pages.length} page${pages.length > 1 ? 's' : ''} · ${total} entités (${counts.LINE} lignes, ${counts.LWPOLYLINE} polylignes, ${counts.HATCH} aplats, ${counts.TEXT} textes) · ${fmtSize(dxf.length)}.`, 'success');
+      ui.setStatus(`${outName} : ${pages.length} page${pages.length > 1 ? 's' : ''} · ${total} entités (${counts.LINE} lignes, ${counts.LWPOLYLINE} polylignes, ${counts.HATCH} aplats, ${counts.TEXT} textes) · ${fmtSize(size)}.`, 'success');
       ctx?.toast?.('Fichier DXF généré.');
     } catch (err) {
       showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, 'Conversion impossible.');
