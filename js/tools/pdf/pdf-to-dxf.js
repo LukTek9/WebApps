@@ -60,7 +60,7 @@ function bezier(p0, p1, p2, p3, out) {
   }
 }
 
-/** Géométrie + texte d'une page, en mm, origine en bas à gauche (y vers le haut). dash : motif de tirets en mm ; layer : id du calque OCG. */
+/** Géométrie + texte d'une page, en mm, origine en bas à gauche (y vers le haut). dash : motif de tirets en mm ; layer : id du calque OCG ; op : n° de l'ordre de peinture. */
 export async function extractPage(pdfjs, page) {
   const viewport = page.getViewport({ scale: 1 });
   const { Util, OPS } = pdfjs;
@@ -74,7 +74,7 @@ export async function extractPage(pdfjs, page) {
   let subpaths = []; // tracé courant : [{ pts, closed }] en coordonnées utilisateur
   const paths = [];
   const colorStream = [];
-  let images = 0;
+  let images = 0, painted = 0;
 
   const toMm = (p) => {
     const v = Util.applyTransform(Util.applyTransform(p, gs.ctm), viewport.transform);
@@ -82,6 +82,7 @@ export async function extractPage(pdfjs, page) {
   };
   const paint = (stroke, fill, close) => {
     const scale = Math.sqrt(Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2]));
+    const op = painted++; // sous-tracés d'un même ordre de peinture : même objet (points → MultiPoint)
     for (const sp of subpaths) {
       if (sp.pts.length < 2) continue;
       const white = fill && gs.fill.every((c) => c >= 250);
@@ -95,6 +96,7 @@ export async function extractPage(pdfjs, page) {
         lw: stroke ? gs.lw * scale * MM : 0,
         dash: stroke && gs.dash.some((d) => d > 0) ? gs.dash.map((d) => d * scale * MM) : null,
         layer: layerNow(),
+        op,
       });
     }
     subpaths = [];

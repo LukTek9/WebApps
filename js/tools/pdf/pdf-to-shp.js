@@ -1,9 +1,11 @@
 /**
  * pdf-to-shp.js — Outil « PDF vers SHP » (Shapefile, 100 % client).
  * Contrat : export mount(container, ctx) / unmount().
- * Extraction : celle de « PDF vers DXF » (extractPage). Un Shapefile ne mélange pas les types :
- * un jeu .shp/.shx/.dbf/.cpg (+ .prj si CRS connu) par type — lignes (PolyLine), polygones
- * (formes fermées), points (tracés ponctuels et textes, attribut TEXTE) —, le tout dans un ZIP.
+ * Extraction : celle de « PDF vers DXF » (extractPage). Un Shapefile par type de géométrie, toutes
+ * catégories confondues : points.shp (tracés ponctuels, textes), multipoints.shp (plusieurs points
+ * peints d'un seul ordre), polylignes.shp, polygones.shp (formes fermées) ; chacun avec .shx, .dbf,
+ * .cpg (+ .prj si CRS connu), le tout dans un ZIP ; un type absent ne produit aucun fichier.
+ * La catégorie de légende (calque OCG, sinon style) est un attribut : categorie.
  * Coordonnées : GeoPDF lu (/VP /Measure GPTS/LPTS + WKT/EPSG, à défaut /LGIDict /CTM) ;
  * sinon millimètres sur papier, origine en bas à gauche, sans .prj.
  */
@@ -21,7 +23,7 @@ const GEOGCS = {
   4269: `GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],${DEG}`,
 };
 const EMPTY_PREVIEW = '<div class="doc2pdf-empty">L\'aperçu du dessin apparaîtra après conversion</div>';
-const NOTE = 'Pour plans et cartes vectoriels. Un Shapefile (.shp, .shx, .dbf) par type de géométrie — lignes, polygones (formes fermées), points, les textes étant des points avec leur contenu dans l\'attribut TEXTE — et par calque du PDF s\'il en a. Couleur, épaisseur et tirets restent en attributs (CALQUE, COULEUR, CONTOUR, EPAISSEUR en mm, TIRETS) pour filtrer et styliser dans le SIG. Option barbules : un trait de moins de 5 mm qui touche la ligne d\'un autre calque (barbule de talus, hachure) est écrit dans le fichier de cette ligne, si la majorité des traits courts de son calque y sont accrochés ; son attribut CALQUE garde le calque d\'origine. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
+const NOTE = 'Pour plans et cartes vectoriels. Un seul Shapefile (.shp, .shx, .dbf, .cpg) par type de géométrie, toutes catégories confondues : points.shp (points et textes), multipoints.shp (plusieurs points dessinés d\'un seul trait), polylignes.shp, polygones.shp (formes fermées) ; un type absent du PDF ne crée aucun fichier. Attributs : id_obj (identifiant unique), categorie (calque du PDF, sinon style : à utiliser pour une symbologie catégorisée), calque_src (nom exact du calque), couleur, epaisseur (mm), texte_lbl (texte), plus page, tirets, contour, hauteur et angle selon le type. Option barbules : un trait de moins de 5 mm qui touche la ligne d\'un autre calque (barbule de talus, hachure) prend la categorie de cette ligne, si la majorité des traits courts de son calque y sont accrochés ; calque_src garde le calque d\'origine. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
 
 let state = null;
 
@@ -245,28 +247,32 @@ export function attachTicks(paths) {
 }
 
 /**
- * Pages → { lines, polys, points, attached, orphans } ; chaque forme a ses attributs, dont CALQUE (calque OCG du PDF
- * ou '') et `file` : calque du fichier où l'écrire (celui de la ligne porteuse pour une barbule rattachée, si attach).
- * place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; layerName : id OCG → nom.
+ * Pages → { points, multipoints, lines, polys, attached, orphans } ; attributs de chaque forme : id_obj (unique),
+ * categorie (calque OCG du PDF, sinon style), calque_src (nom exact du calque ou ''), couleur, epaisseur, texte_lbl…
+ * Une barbule rattachée (si attach) prend la categorie de sa ligne porteuse. Les tracés ponctuels peints par un même
+ * ordre (op) forment un MultiPoint. place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; layerName : id OCG → nom.
  */
-function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach = false } = {}) {
-  const lines = [], polys = [], points = [];
+export function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach = false } = {}) {
+  const lines = [], polys = [], points = [], multipoints = [];
   let attached = 0, orphans = 0;
   const calque = (id) => (id ? layerName[id] || id : '');
+  const cat = (id, style) => calque(id).trim().replace(/\s+/g, ' ') || style;
   pages.forEach((p, i) => {
-    const T = place(i), PAGE = pageNo(i);
+    const T = place(i), page = pageNo(i);
     const ticks = attach ? attachTicks(p.paths) : { target: new Map(), orphans: 0 };
     attached += ticks.target.size; orphans += ticks.orphans;
+    const dots = new Map(); // ordre de peinture → points
     p.paths.forEach((path, idx) => {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const [x, y] of path.pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
-      const CALQUE = calque(path.layer);
+      const calque_src = calque(path.layer);
       if (maxX - minX < DOT && maxY - minY < DOT) {
-        const c = path.fill || path.stroke;
-        points.push({ pts: [T(path.pts[0][0], path.pts[0][1])], attrs: { PAGE, CALQUE, TYPE: 'POINT', TEXTE: '', COULEUR: hex(c) } });
+        const couleur = hex(path.fill || path.stroke), k = path.op ?? `#${idx}`;
+        if (!dots.has(k)) dots.set(k, { pts: [], attrs: { categorie: cat(path.layer, `point ${couleur}`), calque_src, couleur, page } });
+        dots.get(k).pts.push(T(path.pts[0][0], path.pts[0][1]));
         return;
       }
-      const TIRETS = path.stroke ? dashKind(path.dash, path.lw) : '';
+      const tirets = path.stroke ? dashKind(path.dash, path.lw) : '';
       const pts = path.pts.map(([x, y]) => T(x, y));
       if (path.closed && pts.length >= 3) {
         let area = 0;
@@ -275,26 +281,30 @@ function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach =
           if (area > 0) pts.reverse(); // area > 0 = sens trigonométrique ; anneau extérieur ESRI : sens horaire
           const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
           if (fx !== lx || fy !== ly) pts.push([fx, fy]);
-          polys.push({ pts, attrs: { PAGE, CALQUE, COULEUR: hex(path.fill || path.stroke), CONTOUR: hex(path.stroke), EPAISSEUR: path.lw, TIRETS } });
+          const couleur = hex(path.fill || path.stroke);
+          polys.push({ pts, attrs: { categorie: cat(path.layer, `surface ${couleur}`), calque_src, couleur, epaisseur: path.lw || undefined, page, contour: hex(path.stroke), tirets } });
           return;
         }
       }
-      const file = ticks.target.has(idx) ? calque(ticks.target.get(idx)) : CALQUE;
-      lines.push({ pts, file, attrs: { PAGE, CALQUE, COULEUR: hex(path.stroke || path.fill), EPAISSEUR: path.lw, TIRETS: TIRETS || 'plein' } });
+      const couleur = hex(path.stroke || path.fill);
+      const categorie = ticks.target.has(idx) ? cat(ticks.target.get(idx)) : cat(path.layer, `trait ${couleur} ${path.lw.toFixed(2)} mm ${tirets || 'plein'}`);
+      lines.push({ pts, attrs: { categorie, calque_src, couleur, epaisseur: path.lw, page, tirets: tirets || 'plein' } });
     });
+    for (const d of dots.values()) (d.pts.length > 1 ? multipoints : points).push(d);
     for (const t of p.texts) {
-      const CALQUE = calque(t.layer);
-      points.push({ pts: [T(t.x, t.y)], attrs: { PAGE, CALQUE, TYPE: 'TEXTE', TEXTE: t.str, COULEUR: hex(t.color), HAUTEUR: t.h, ANGLE: t.rot } });
+      points.push({ pts: [T(t.x, t.y)], attrs: { categorie: cat(t.layer, 'texte'), calque_src: calque(t.layer), couleur: hex(t.color), texte_lbl: t.str, page, hauteur: t.h, angle: t.rot } });
     }
   });
-  return { lines, polys, points, attached, orphans };
+  let id = 0;
+  for (const list of [points, multipoints, lines, polys]) for (const r of list) r.attrs.id_obj = ++id;
+  return { points, multipoints, lines, polys, attached, orphans };
 }
 
 /* ---------- Écriture Shapefile (ESRI, 1998) ---------- */
 
-/** Enregistrements → { shp, shx } (Uint8Array). type 1 = Point, 3 = PolyLine, 5 = Polygon ; une partie par forme. */
+/** Enregistrements → { shp, shx } (Uint8Array). type 1 = Point, 3 = PolyLine, 5 = Polygon, 8 = MultiPoint ; une partie par forme. */
 export function writeShp(type, recs) {
-  const content = (r) => (type === 1 ? 20 : 48 + 16 * r.pts.length);
+  const content = (r) => (type === 1 ? 20 : type === 8 ? 40 + 16 * r.pts.length : 48 + 16 * r.pts.length);
   let size = 100;
   for (const r of recs) size += 8 + content(r);
   const shp = new DataView(new ArrayBuffer(size)), shx = new DataView(new ArrayBuffer(100 + 8 * recs.length));
@@ -317,7 +327,11 @@ export function writeShp(type, recs) {
     const c = o + 8;
     shp.setInt32(c, type, true);
     if (type === 1) { shp.setFloat64(c + 4, r.pts[0][0], true); shp.setFloat64(c + 12, r.pts[0][1], true); }
-    else {
+    else if (type === 8) {
+      box(r.pts).forEach((v, k) => shp.setFloat64(c + 4 + 8 * k, v, true));
+      shp.setInt32(c + 36, r.pts.length, true);
+      for (let k = 0; k < r.pts.length; k++) { shp.setFloat64(c + 40 + 16 * k, r.pts[k][0], true); shp.setFloat64(c + 48 + 16 * k, r.pts[k][1], true); }
+    } else {
       box(r.pts).forEach((v, k) => shp.setFloat64(c + 4 + 8 * k, v, true));
       shp.setInt32(c + 36, 1, true); shp.setInt32(c + 40, r.pts.length, true); shp.setInt32(c + 44, 0, true);
       for (let k = 0; k < r.pts.length; k++) { shp.setFloat64(c + 48 + 16 * k, r.pts[k][0], true); shp.setFloat64(c + 56 + 16 * k, r.pts[k][1], true); }
@@ -369,39 +383,29 @@ export function writeDbf(fields, rows) {
   return buf;
 }
 
-const CALQUE_F = ['CALQUE', 'C', 80, 0];
+// Champs communs aux 4 couches (noms ≤ 10 caractères, limite dBase), puis champs propres au type.
+const BASE_F = [['id_obj', 'N', 10, 0], ['categorie', 'C', 254, 0], ['calque_src', 'C', 254, 0], ['couleur', 'C', 7, 0], ['epaisseur', 'N', 10, 3], ['texte_lbl', 'C', 254, 0], ['page', 'N', 4, 0]];
 const LAYERS = [
-  ['lines', 'lignes', 3, [['PAGE', 'N', 4, 0], CALQUE_F, ['COULEUR', 'C', 7, 0], ['EPAISSEUR', 'N', 10, 3], ['TIRETS', 'C', 10, 0]]],
-  ['polys', 'polygones', 5, [['PAGE', 'N', 4, 0], CALQUE_F, ['COULEUR', 'C', 7, 0], ['CONTOUR', 'C', 7, 0], ['EPAISSEUR', 'N', 10, 3], ['TIRETS', 'C', 10, 0]]],
-  ['points', 'points', 1, [['PAGE', 'N', 4, 0], CALQUE_F, ['TYPE', 'C', 5, 0], ['TEXTE', 'C', 254, 0], ['COULEUR', 'C', 7, 0], ['HAUTEUR', 'N', 10, 3], ['ANGLE', 'N', 10, 3]]],
+  ['points', 'points', 1, [...BASE_F, ['hauteur', 'N', 10, 3], ['angle', 'N', 10, 3]]],
+  ['multipoints', 'multipoints', 8, BASE_F],
+  ['lines', 'polylignes', 3, [...BASE_F, ['tirets', 'C', 10, 0]]],
+  ['polys', 'polygones', 5, [...BASE_F, ['contour', 'C', 7, 0], ['tirets', 'C', 10, 0]]],
 ];
 
-/** Nom de fichier sûr partout (sans accents ni caractères spéciaux). */
-const safe = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9.,-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'sans-nom';
-
-/** Géométries → { files: { nom: Uint8Array|string }, cats } : un jeu de fichiers par type et par calque du PDF. */
-export function buildShapefiles(geom, prefix, prj) {
+/** Géométries → { nom: Uint8Array|string } : un jeu .shp/.shx/.dbf/.cpg (+ .prj) par type présent, aucun fichier vide. */
+export function buildShapefiles(geom, prj) {
   const files = {};
-  let cats = 0;
-  for (const [key, suffix, type, fields] of LAYERS) {
-    const used = new Set();
-    const byLayer = new Map();
-    for (const r of geom[key]) { const k = r.file ?? r.attrs.CALQUE; if (!byLayer.has(k)) byLayer.set(k, []); byLayer.get(k).push(r); }
-    for (const [layer, recs] of byLayer) {
-      const stem = layer ? `${prefix}_${suffix}_${safe(layer)}` : `${prefix}_${suffix}`;
-      let name = stem;
-      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${stem}-${n}`;
-      used.add(name.toLowerCase());
-      const { shp, shx } = writeShp(type, recs);
-      files[`${name}.shp`] = shp;
-      files[`${name}.shx`] = shx;
-      files[`${name}.dbf`] = writeDbf(fields, recs.map((r) => r.attrs));
-      files[`${name}.cpg`] = 'UTF-8';
-      if (prj) files[`${name}.prj`] = prj;
-      cats++;
-    }
+  for (const [key, name, type, fields] of LAYERS) {
+    const recs = geom[key];
+    if (!recs.length) continue;
+    const { shp, shx } = writeShp(type, recs);
+    files[`${name}.shp`] = shp;
+    files[`${name}.shx`] = shx;
+    files[`${name}.dbf`] = writeDbf(fields, recs.map((r) => r.attrs));
+    files[`${name}.cpg`] = 'UTF-8';
+    if (prj) files[`${name}.prj`] = prj;
   }
-  return { files, cats };
+  return files;
 }
 
 /* ---------- Outil ---------- */
@@ -420,13 +424,7 @@ export function mount(container, ctx) {
           <button type="button" class="btn-remove-file" data-role="clear"><i data-lucide="trash-2"></i> Retirer</button>
         </div>
         <div class="img2pdf-options">
-          <label>Fichiers produits
-            <select data-role="split">
-              <option value="one">Un seul jeu de Shapefiles pour toutes les pages</option>
-              <option value="pages">Un jeu de Shapefiles par page</option>
-            </select>
-          </label>
-          <label class="pdfprot-check"><input type="checkbox" data-role="attach" checked /> Ranger les barbules (talus, hachures) avec leur ligne</label>
+          <label class="pdfprot-check"><input type="checkbox" data-role="attach" checked /> Classer les barbules (talus, hachures) dans la catégorie de leur ligne</label>
         </div>
         <button type="button" class="btn-primary doc2pdf-convert" data-role="convert" disabled>
           <i data-lucide="download"></i><span>Convertir et télécharger le .zip (Shapefile)</span>
@@ -450,7 +448,6 @@ export function mount(container, ctx) {
     }
     convertBtn.disabled = !has || state.busy;
     clearBtn.disabled = state.busy;
-    $('split').disabled = state.busy;
     $('attach').disabled = state.busy;
     dz?.setDisabled(state.busy);
   };
@@ -512,38 +509,25 @@ export function mount(container, ctx) {
 
       label.textContent = 'Écriture des Shapefiles…';
       const base = (file.name.replace(/\.pdf$/i, '') || 'dessin').replace(/[\\/:*?"<>|]/g, '_');
-      const perPage = $('split').value === 'pages' && pages.length > 1;
       const attach = $('attach').checked;
-      const zip = new ZipWriter();
-      const counts = { lignes: 0, polygones: 0, points: 0, textes: 0, cats: 0, barbules: 0 };
-      const add = async (geom, prefix, prj) => {
-        counts.lignes += geom.lines.length; counts.polygones += geom.polys.length; counts.barbules += geom.attached;
-        for (const p of geom.points) counts[p.attrs.TYPE === 'TEXTE' ? 'textes' : 'points']++;
-        const { files, cats } = buildShapefiles(geom, prefix, prj);
-        counts.cats += cats;
-        for (const [name, data] of Object.entries(files)) await zip.add(name, new Blob([data]), true);
-      };
-      let geoNote;
-      if (perPage) {
-        for (let i = 0; i < pages.length; i++) {
-          const g = geoOf[i];
-          await add(collect([pages[i]], () => g ? g.T : (x, y) => [x, y], { layerName, attach, pageNo: () => i + 1 }), `${base}-page-${i + 1}`, g?.prj);
-        }
-        const n = geoOf.filter(Boolean).length;
-        geoNote = n ? `${n}/${pages.length} page${n > 1 ? 's' : ''} géoréférencée${n > 1 ? 's' : ''} (${geoOf.find(Boolean).crs})` : null;
-      } else if (geoOf.every(Boolean)) {
-        await add(collect(pages, (i) => geoOf[i].T, { layerName, attach }), base, geoOf[0].prj);
+      let geom, prj = null, geoNote = null;
+      if (geoOf.every(Boolean)) {
+        geom = collect(pages, (i) => geoOf[i].T, { layerName, attach });
+        prj = geoOf[0].prj;
         geoNote = `géoréférencé (${geoOf[0].crs})`;
       } else {
         // Pages côte à côte comme dans le DXF, pour qu'elles ne se superposent pas.
+        // shortcut: PDF multipage dont seules certaines pages sont géoréférencées = coordonnées papier, extraire les pages d'abord si besoin
         let x0 = 0;
         const offs = pages.map((p) => { const off = x0; x0 += p.w + Math.max(10, p.w * 0.05); return off; });
-        await add(collect(pages, (i) => (x, y) => [x + offs[i], y], { layerName, attach }), base, null);
-        geoNote = geoOf.some(Boolean) ? 'géoréférencement ignoré : toutes les pages ne l\'ont pas, choisissez « un jeu par page »' : null;
+        geom = collect(pages, (i) => (x, y) => [x + offs[i], y], { layerName, attach });
+        if (geoOf.some(Boolean)) geoNote = 'géoréférencement ignoré : toutes les pages ne l\'ont pas, extrayez les pages géoréférencées dans un PDF à part';
       }
+      const zip = new ZipWriter();
+      for (const [name, data] of Object.entries(buildShapefiles(geom, prj))) await zip.add(name, new Blob([data]), true);
       const blob = zip.finish();
       if (!state?.mounted) return;
-      const outName = `${base}${perPage ? '-pages' : ''}-shp.zip`;
+      const outName = `${base}-shp.zip`;
       ui.download(blob, outName, 'application/zip');
 
       preview.innerHTML = `<div class="doc2pdf-grid pdf2dxf-grid">${pages.map((p, i) => `
@@ -551,7 +535,10 @@ export function mount(container, ctx) {
       const coords = geoNote && !/ignoré/.test(geoNote)
         ? `Coordonnées réelles : ${geoNote}${geoOf.some((g) => g && !g.prj) ? ', sans .prj (projection non lue)' : ', .prj inclus'}.`
         : `Aucun géoréférencement exploitable${geoNote ? ` (${geoNote})` : ''} : coordonnées en millimètres sur le papier, origine en bas à gauche, sans .prj.`;
-      ui.setStatus(`${outName} : ${counts.lignes} lignes, ${counts.polygones} polygones, ${counts.points} points, ${counts.textes} textes, en ${counts.cats} jeux de Shapefiles${Object.keys(layerName).length ? ' (par calque du PDF)' : ' (PDF sans calques)'}${counts.barbules ? `, ${counts.barbules} barbules rangées avec leur ligne` : ''} · ${fmtSize(blob.size)}. ${coords}`, 'success');
+      const textes = geom.points.filter((p) => p.attrs.texte_lbl).length;
+      const parts = [[geom.points.length - textes, 'points'], [textes, 'textes'], [geom.multipoints.length, 'multipoints'], [geom.lines.length, 'polylignes'], [geom.polys.length, 'polygones']].filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
+      const cats = new Set([...geom.points, ...geom.multipoints, ...geom.lines, ...geom.polys].map((r) => r.attrs.categorie)).size;
+      ui.setStatus(`${outName} : ${parts.join(', ')}, un Shapefile par type de géométrie, ${cats} catégorie${cats > 1 ? 's' : ''}${Object.keys(layerName).length ? ' (calques du PDF)' : ' (PDF sans calques : par style)'}${geom.attached ? `, ${geom.attached} barbules classées avec leur ligne` : ''} · ${fmtSize(blob.size)}. ${coords}`, 'success');
       ctx?.toast?.('Shapefiles générés.');
     } catch (err) {
       showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, 'Conversion impossible.');

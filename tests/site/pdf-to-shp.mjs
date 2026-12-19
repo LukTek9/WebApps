@@ -2,14 +2,14 @@
  * tests/site/pdf-to-shp.mjs — outil « PDF vers SHP » de bout en bout dans le navigateur.
  * Usage : node tests/site/pdf-to-shp.mjs [--save=dossier]
  * 1. PDF vectoriel sans géoréférencement → ZIP relu : .shp/.shx/.dbf validés octet par octet
- *    (en-têtes, longueurs, emprises, index), types séparés, pas de .prj, coordonnées en mm.
+ *    (en-têtes, longueurs, emprises, index), exactement points/polylignes/polygones (pas de multipoints
+ *    vide), pas de .prj, coordonnées en mm, attributs id_obj uniques, categorie par style.
  * 2. Même dessin en GeoPDF (/VP /Measure GPTS/LPTS, EPSG 4326, dictionnaire dans un flux d'objets
  *    compressé) → coordonnées lon/lat attendues et .prj WGS 84.
- * 3. PDF de 2 pages, option « un jeu par page » → un jeu de fichiers par page.
- * 4. Découpage : sans calque, un seul jeu par type (couleur, épaisseur, tirets en attributs) ;
- *    avec calques OCG, un jeu par calque et par type (attribut CALQUE).
- * 5. Barbules : traits courts accrochés à la ligne d'un autre calque rangés dans son fichier (CALQUE d'origine
- *    gardé) ; trait isolé et trait touchant seulement une grille restent dans leur calque ; option décochée = aucun rattachement.
+ * 3. PDF de 2 pages → toujours un seul fichier par type, attribut page.
+ * 4. Calques OCG : un seul fichier par type, categorie et calque_src = calque ; points d'un même trait → MultiPoint.
+ * 5. Barbules : traits courts accrochés à la ligne d'un autre calque prennent sa categorie (calque_src d'origine
+ *    gardé) ; trait isolé et trait touchant seulement une grille gardent la leur ; option décochée = aucun rattachement.
  * Nécessite le réseau (pdf.js chargé depuis le CDN, comme dans l'outil). Échec : code 1.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -103,7 +103,12 @@ function readShapefile(shp, shx, dbf) {
     assert(shp.readInt32LE(c) === type, `enregistrement ${i + 1} : type`);
     let pts;
     if (type === 1) { assert(len === 20, 'point : 20 octets'); pts = [[shp.readDoubleLE(c + 4), shp.readDoubleLE(c + 12)]]; }
-    else {
+    else if (type === 8) {
+      const n = shp.readInt32LE(c + 36);
+      assert(len === 40 + 16 * n, `multipoint ${i + 1} : longueur`);
+      pts = [];
+      for (let k = 0; k < n; k++) pts.push([shp.readDoubleLE(c + 40 + 16 * k), shp.readDoubleLE(c + 48 + 16 * k)]);
+    } else {
       const parts = shp.readInt32LE(c + 36), n = shp.readInt32LE(c + 40);
       assert(len === 44 + 4 * parts + 16 * n, `enregistrement ${i + 1} : longueur`);
       pts = [];
@@ -148,7 +153,7 @@ const failures = [];
 const check = (ok, msg) => { console.log(`${ok ? 'OK ' : 'KO '} ${msg}`); if (!ok) failures.push(msg); };
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
-async function convert(name, bytes, split = 'one', attach = true) {
+async function convert(name, bytes, attach = true) {
   await evaluate(`(() => {
     window.__dl = [];
     if (!window.__hooked) {
@@ -157,7 +162,6 @@ async function convert(name, bytes, split = 'one', attach = true) {
       URL.createObjectURL = (b) => { if (b?.type === 'application/zip') window.__dl.push(b); return orig(b); };
       HTMLAnchorElement.prototype.click = function () {};
     }
-    document.querySelector('[data-role="split"]').value = '${split}';
     document.querySelector('[data-role="attach"]').checked = ${attach};
     const input = document.querySelector('[data-dropzone="pdf"] input[type=file]');
     const dt = new DataTransfer();
@@ -190,20 +194,25 @@ const TALUS = makePdf([
   '<< /Type /OCG /Name (HAUT) >>', '<< /Type /OCG /Name (BARB) >>', '<< /Type /OCG /Name (GRILLE) >>', '<< /Type /OCG /Name (TIRETS) >>',
 ]);
 
-/** Jeux du ZIP par type : { lignes: { type, cats: { calque ou '': jeu }, recs, rows, bbox } }, chaque jeu validé. */
-function layers(files, prefix) {
+const TYPES = { points: 1, multipoints: 8, polylignes: 3, polygones: 5 };
+/**
+ * Couches du ZIP : { polylignes: { type, recs, rows, bbox } }, chaque jeu validé. Vérifie : seulement des noms de
+ * couche attendus, jeu complet (.shp/.shx/.dbf/.cpg), type conforme, au moins un enregistrement, id_obj uniques.
+ */
+function layers(files) {
   const out = {};
   for (const n of Object.keys(files)) {
-    const m = n.slice(prefix.length).match(/^_(lignes|polygones|points)(?:_(.+))?\.shp$/);
-    if (!n.startsWith(prefix) || !m) continue;
-    const b = n.slice(0, -4), sf = readShapefile(files[`${b}.shp`], files[`${b}.shx`], files[`${b}.dbf`]);
-    const t = out[m[1]] ||= { type: sf.type, cats: {}, recs: [], rows: [], bbox: [Infinity, Infinity, -Infinity, -Infinity] };
-    if (t.type !== sf.type) throw new Error(`${n} : type ${sf.type} ≠ ${t.type}`);
-    t.cats[m[2] || ''] = sf;
-    for (const r of sf.recs) t.recs.push(r);
-    for (const r of sf.rows) t.rows.push(r);
-    t.bbox = [Math.min(t.bbox[0], sf.bbox[0]), Math.min(t.bbox[1], sf.bbox[1]), Math.max(t.bbox[2], sf.bbox[2]), Math.max(t.bbox[3], sf.bbox[3])];
+    const [b, ext] = n.split('.');
+    if (!(b in TYPES) || !['shp', 'shx', 'dbf', 'cpg', 'prj'].includes(ext)) throw new Error(`fichier inattendu : ${n}`);
+    if (ext !== 'shp') continue;
+    if (!files[`${b}.cpg`] || files[`${b}.cpg`].toString() !== 'UTF-8') throw new Error(`${b}.cpg manquant`);
+    const sf = readShapefile(files[`${b}.shp`], files[`${b}.shx`], files[`${b}.dbf`]);
+    if (sf.type !== TYPES[b]) throw new Error(`${b} : type ${sf.type} ≠ ${TYPES[b]}`);
+    if (!sf.recs.length) throw new Error(`${b} : couche vide écrite`);
+    out[b] = sf;
   }
+  const ids = Object.values(out).flatMap((l) => l.rows.map((r) => r.id_obj));
+  if (new Set(ids).size !== ids.length || ids.some((v) => !(v > 0))) throw new Error('id_obj non uniques');
   return out;
 }
 
@@ -214,7 +223,7 @@ const OCG = makePdf([
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /Properties << /OC1 6 0 R /OC2 7 0 R >> >> /Contents 4 0 R >>',
   stream([
     '/OC /OC1 BDC 1 0 0 RG 1 w 10 10 m 100 10 l S 0 0 1 RG 3 w [6 3] 0 d 10 20 m 100 20 l S [] 0 d EMC',
-    '/OC /OC2 BDC 0 0 1 rg 200 200 50 50 re f BT /F1 12 Tf 0 0 0 rg 72 700 Td (Mur) Tj ET EMC',
+    '/OC /OC2 BDC 0 0 1 rg 200 200 50 50 re f BT /F1 12 Tf 0 0 0 rg 72 700 Td (Mur) Tj ET 0 G 1 w 10 600 m 10 600 l 30 600 m 30 600 l 50 600 m 50 600 l S EMC',
     '0 G 1 w 300 300 m 400 400 l S',
   ].join('\n')),
   FONT,
@@ -232,21 +241,21 @@ try {
   if (p.zips.length) {
     const f = p.zips[0];
     console.log('   fichiers :', Object.keys(f).join(' '));
-    const L = layers(f, 'plan');
-    check(L.lignes?.type === 3 && L.lignes.recs.length === 4, 'lignes : PolyLine, 3 traits rouges + courbe');
-    check(L.polygones?.type === 5 && L.polygones.recs.length === 2, 'polygones : Polygon, rectangle + aplat (blanc ignoré)');
-    check(L.points?.type === 1 && L.points.recs.length === 2, 'points : Point, point + texte');
-    check(['lignes', 'polygones', 'points'].every((t) => Object.keys(L[t].cats).join() === ''), 'sans calques : un seul jeu par type');
-    const attr = (k) => L.lignes.rows.map((r) => r[k]).sort().join(' ');
-    check(attr('TIRETS') === 'plein plein pointilles tirets' && attr('COULEUR') === '#0000ff #ff0000 #ff0000 #ff0000', `attributs TIRETS et COULEUR (${attr('TIRETS')} / ${attr('COULEUR')})`);
-    const dashed = L.lignes.rows.find((r) => r.TIRETS === 'tirets');
-    check(near(dashed.EPAISSEUR, 2 * MM, 1e-3), 'attribut EPAISSEUR en mm');
-    const red = L.lignes.recs[L.lignes.rows.findIndex((r) => r.COULEUR === '#ff0000' && r.TIRETS === 'plein')];
+    const L = layers(f);
+    check(Object.keys(L).sort().join() === 'points,polygones,polylignes', `un fichier par type présent, pas de multipoints vide (${Object.keys(L)})`);
+    check(L.polylignes.recs.length === 4, 'polylignes : 3 traits rouges + courbe');
+    check(L.polygones.recs.length === 2, 'polygones : rectangle + aplat (blanc ignoré)');
+    check(L.points.recs.length === 2, 'points : point + texte');
+    const attr = (k) => L.polylignes.rows.map((r) => r[k]).sort().join(' ');
+    check(attr('tirets') === 'plein plein pointilles tirets' && attr('couleur') === '#0000ff #ff0000 #ff0000 #ff0000', `attributs tirets et couleur (${attr('tirets')} / ${attr('couleur')})`);
+    const dashed = L.polylignes.rows.find((r) => r.tirets === 'tirets');
+    check(near(dashed.epaisseur, 2 * MM, 1e-3), 'attribut epaisseur en mm');
+    check(dashed.categorie === 'trait #ff0000 0.71 mm tirets' && dashed.calque_src === '', `sans calque : categorie par style (${dashed.categorie})`);
+    const red = L.polylignes.recs[L.polylignes.rows.findIndex((r) => r.couleur === '#ff0000' && r.tirets === 'plein')];
     check(red && near(red[0][0], 50 * MM, 1e-3) && near(red[0][1], 50 * MM, 1e-3), 'unités brutes : mm sur papier, Y vers le haut');
-    const txt = L.points.rows.find((r) => r.TYPE === 'TEXTE');
-    check(txt?.TEXTE === 'Plan d\'étage', `attribut TEXTE en UTF-8 (${txt?.TEXTE})`);
-    check(L.lignes.rows[0].COULEUR === '#ff0000', 'attribut COULEUR');
-    check(!Object.keys(f).some((n) => n.endsWith('.prj')) && f['plan_lignes.cpg']?.toString() === 'UTF-8', 'pas de .prj, .cpg UTF-8');
+    const txt = L.points.rows.find((r) => r.texte_lbl);
+    check(txt?.texte_lbl === 'Plan d\'étage' && txt.categorie === 'texte', `attribut texte_lbl en UTF-8 (${txt?.texte_lbl})`);
+    check(!Object.keys(f).some((n) => n.endsWith('.prj')), 'pas de .prj');
     check(/millimètres sur le papier/.test(p.status), 'interface : absence de géoréférencement signalée');
     if (args.save) { mkdirSync(args.save, { recursive: true }); for (const [n, b] of Object.entries(f)) writeFileSync(join(args.save, n), b); writeFileSync(join(args.save, 'geo.pdf'), GEO); }
   }
@@ -255,48 +264,50 @@ try {
   const g = await convert('carte.pdf', GEO);
   check(g.zips.length === 1, 'GeoPDF : un ZIP');
   if (g.zips.length) {
-    const f = g.zips[0], L = layers(f, 'carte');
-    const red = L.lignes.recs[L.lignes.rows.findIndex((r) => r.COULEUR === '#ff0000' && r.TIRETS === 'plein')];
+    const f = g.zips[0], L = layers(f);
+    const red = L.polylignes.recs[L.polylignes.rows.findIndex((r) => r.couleur === '#ff0000' && r.tirets === 'plein')];
     check(red && near(red[0][0], 2 + 50 / 595) && near(red[0][1], 48 + 50 / 842) && near(red[1][0], 2 + 300 / 595), `GeoPDF : lon/lat attendues (${red?.[0]})`);
-    check(L.lignes.bbox[0] > 2 && L.lignes.bbox[2] < 3 && L.lignes.bbox[1] > 48 && L.lignes.bbox[3] < 49, 'GeoPDF : emprise dans [2,3]×[48,49]');
-    check(/WGS_1984/.test(f['carte_points.prj']?.toString() || ''), 'GeoPDF : .prj WGS 84 par couche');
+    check(L.polylignes.bbox[0] > 2 && L.polylignes.bbox[2] < 3 && L.polylignes.bbox[1] > 48 && L.polylignes.bbox[3] < 49, 'GeoPDF : emprise dans [2,3]×[48,49]');
+    check(['points', 'polylignes', 'polygones'].every((b) => /WGS_1984/.test(f[`${b}.prj`]?.toString() || '')), 'GeoPDF : .prj WGS 84 par couche');
     check(/Coordonnées réelles/.test(g.status), 'interface : géoréférencement signalé');
   }
 
-  // 3. Deux pages, un jeu par page.
-  const t = await convert('deux.pdf', TWO, 'pages');
-  const names = Object.keys(t.zips[0] || {});
-  check(t.zips.length === 1 && names.includes('deux-page-1_lignes.shp') && names.includes('deux-page-2_points.dbf'), 'un jeu par page dans le ZIP');
-  if (names.length) layers(t.zips[0], 'deux-page-2');
+  // 3. Deux pages : toujours un fichier par type.
+  const t = await convert('deux.pdf', TWO);
+  if (t.zips.length) {
+    const L = layers(t.zips[0]);
+    check(L.polylignes.recs.length === 8 && L.polylignes.rows.filter((r) => r.page === 2).length === 4, '2 pages : un seul polylignes.shp, attribut page');
+  } else check(false, '2 pages : un ZIP');
 
   // 4. Calques OCG.
   const o = await convert('calques.pdf', OCG);
   if (o.zips.length) {
-    const L = layers(o.zips[0], 'calques');
-    const cats = (t) => Object.keys(L[t]?.cats || {}).sort().join('|');
-    console.log('   calques :', cats('lignes'), '/', cats('polygones'), '/', cats('points'));
-    check(cats('lignes') === '|Batiments' && L.lignes.cats.Batiments.recs.length === 2 && L.lignes.cats[''].recs.length === 1, 'un jeu par calque (2 styles dans Bâtiments), un jeu hors calque');
-    check(L.lignes.cats.Batiments.rows.every((r) => r.CALQUE === 'Bâtiments') && L.lignes.cats.Batiments.rows.some((r) => r.TIRETS === 'tirets'), 'attribut CALQUE (accents) et TIRETS');
-    check(cats('polygones') === 'Routes' && cats('points') === 'Routes', 'aplat et texte du calque Routes');
-    check(/par calque du PDF/.test(o.status), 'interface : catégories par calque signalées');
+    const L = layers(o.zips[0]);
+    console.log('   couches :', Object.keys(L).sort().join(' '));
+    const cats = (b) => [...new Set(L[b]?.rows.map((r) => r.categorie))].sort().join('|');
+    check(L.polylignes.recs.length === 3 && cats('polylignes') === 'Bâtiments|trait #000000 0.35 mm plein', `calques : categorie = calque, hors calque = style (${cats('polylignes')})`);
+    check(L.polylignes.rows.filter((r) => r.calque_src === 'Bâtiments').length === 2 && L.polylignes.rows.some((r) => r.tirets === 'tirets'), 'attribut calque_src (accents) et tirets');
+    check(cats('polygones') === 'Routes' && L.points.rows.find((r) => r.texte_lbl === 'Mur')?.categorie === 'Routes', 'aplat et texte du calque Routes');
+    check(L.multipoints?.recs.length === 1 && L.multipoints.recs[0].length === 3 && L.multipoints.rows[0].categorie === 'Routes', 'trois points d\'un même trait → un MultiPoint');
+    check(/calques du PDF/.test(o.status), 'interface : catégories par calque signalées');
   } else check(false, 'PDF à calques : un ZIP');
 
   // 5. Barbules.
   const k = await convert('talus.pdf', TALUS);
   if (k.zips.length) {
-    const c = layers(k.zips[0], 'talus').lignes.cats;
-    const n = (l) => c[l]?.recs.length ?? 0;
-    console.log('   lignes par fichier :', Object.keys(c).sort().map((l) => `${l}=${n(l)}`).join(' '));
-    check(n('HAUT') === 9 && c.HAUT.rows.filter((r) => r.CALQUE === 'BARB').length === 8, '8 barbules rangées dans le fichier HAUT, CALQUE BARB gardé');
-    check(n('BARB') === 2 && n('GRILLE') === 1, 'trait isolé et trait sur la grille restent dans BARB');
+    const rows = layers(k.zips[0]).polylignes.rows;
+    const n = (c) => rows.filter((r) => r.categorie === c).length;
+    console.log('   polylignes par categorie :', [...new Set(rows.map((r) => r.categorie))].sort().map((c) => `${c}=${n(c)}`).join(' '));
+    check(n('HAUT') === 9 && rows.filter((r) => r.categorie === 'HAUT' && r.calque_src === 'BARB').length === 8, '8 barbules classées en categorie HAUT, calque_src BARB gardé');
+    check(n('BARB') === 2 && n('GRILLE') === 1, 'trait isolé et trait sur la grille restent en BARB');
     check(n('TIRETS') === 6, 'tirets posés le long de la ligne : pas rattachés');
-    check(c.HAUT.rows.find((r) => r.CALQUE === 'BARB').COULEUR === '#000000', 'barbule : sa propre couleur');
-    check(/8 barbules rangées/.test(k.status), 'interface : barbules rattachées signalées');
+    check(rows.find((r) => r.categorie === 'HAUT' && r.calque_src === 'BARB').couleur === '#000000', 'barbule : sa propre couleur');
+    check(/8 barbules classées/.test(k.status), 'interface : barbules rattachées signalées');
   } else check(false, 'talus : un ZIP');
-  const k2 = await convert('talus.pdf', TALUS, 'one', false);
+  const k2 = await convert('talus.pdf', TALUS, false);
   if (k2.zips.length) {
-    const c = layers(k2.zips[0], 'talus').lignes.cats;
-    check(c.BARB?.recs.length === 10 && c.HAUT?.recs.length === 1, 'option décochée : barbules dans leur calque');
+    const rows = layers(k2.zips[0]).polylignes.rows;
+    check(rows.filter((r) => r.categorie === 'BARB').length === 10 && rows.filter((r) => r.categorie === 'HAUT').length === 1, 'option décochée : barbules dans leur calque');
   }
 } catch (e) {
   failures.push(e.message); console.error('KO', e.message);
