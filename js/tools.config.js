@@ -274,7 +274,7 @@ export const tools = [
     name: "PDF vers SHP (SIG)",
     category: 'pdf',
     icon: 'map',
-    description: "Convertissez vos plans et cartes PDF vectoriels en Shapefile pour QGIS ou ArcGIS : lignes, polygones, points et textes, GeoPDF géoréférencé, 100 % localement.",
+    description: "Convertissez vos plans et cartes PDF vectoriels en Shapefile pour QGIS ou ArcGIS : lignes, polygones, points et textes, calage par 3 points (Lambert-93, WGS 84), GeoPDF, 100 % localement.",
     module: () => import('./tools/pdf/pdf-to-shp.js'),
   },
   {

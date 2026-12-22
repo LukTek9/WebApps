@@ -10,6 +10,9 @@
  * 4. Calques OCG : un seul fichier par type, categorie et calque_src = calque ; points d'un même trait → MultiPoint.
  * 5. Barbules : traits courts accrochés à la ligne d'un autre calque prennent sa categorie (calque_src d'origine
  *    gardé) ; trait isolé et trait touchant seulement une grille gardent la leur ; option décochée = aucun rattachement.
+ * 6. Calage par 3 repères (vrais clics sur l'aperçu) : Lambert-93 avec échelle et rotation connues, échelle imposée,
+ *    rotation imposée, WGS 84 (vérifié par une projection Lambert-93 écrite ici), une page d'un PDF de 2 pages, repères
+ *    ou coordonnées alignés, X/Y inversés, saisie incomplète, repère glissé, GeoPDF avec chacun des deux choix.
  * Nécessite le réseau (pdf.js chargé depuis le CDN, comme dans l'outil). Échec : code 1.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -148,12 +151,15 @@ function readShapefile(shp, shx, dbf) {
 
 const { base, server } = await serve(ROOT);
 const browser = await launch();
-const { cdp, evaluate, waitFor } = browser;
+const { cdp, evaluate, waitFor, on } = browser;
+const consoleErrors = [];
+on((m) => { if (m.method === 'Runtime.exceptionThrown') consoleErrors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.push(m.params.args[0]?.value ?? 'console.error'); });
 const failures = [];
 const check = (ok, msg) => { console.log(`${ok ? 'OK ' : 'KO '} ${msg}`); if (!ok) failures.push(msg); };
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
-async function convert(name, bytes, attach = true) {
+/** Importe un PDF et attend la fin de l'analyse. */
+async function load(name, bytes) {
   await evaluate(`(() => {
     window.__dl = [];
     if (!window.__hooked) {
@@ -162,21 +168,90 @@ async function convert(name, bytes, attach = true) {
       URL.createObjectURL = (b) => { if (b?.type === 'application/zip') window.__dl.push(b); return orig(b); };
       HTMLAnchorElement.prototype.click = function () {};
     }
-    document.querySelector('[data-role="attach"]').checked = ${attach};
     const input = document.querySelector('[data-dropzone="pdf"] input[type=file]');
     const dt = new DataTransfer();
     dt.items.add(new File([Uint8Array.from(atob('${bytes.toString('base64')}'), (c) => c.charCodeAt(0))], '${name}', { type: 'application/pdf' }));
     input.files = dt.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    document.querySelector('[data-role="convert"]').click();
   })()`);
-  await waitFor(`document.querySelector('[data-role="convert"] span')?.textContent.startsWith('Convertir') && !document.querySelector('[data-role="convert"]').disabled`, 30000);
+  await idle();
+}
+const idle = () => waitFor(`document.querySelector('[data-role="convert"] span')?.textContent.startsWith('Convertir') && !document.querySelector('[data-role="clear"]').disabled`, 30000);
+/** Clique le bouton de conversion (sans effet s'il est désactivé) ; renvoie les ZIP relus et le texte de la page. */
+async function download() {
+  await evaluate(`window.__dl = []; document.querySelector('[data-role="convert"]').click()`);
+  await idle();
   const r = await evaluate(`(async () => ({
     zips: await Promise.all(window.__dl.map(async (b) => btoa(Array.from(new Uint8Array(await b.arrayBuffer()), (c) => String.fromCharCode(c)).join('')))),
     status: document.body.innerText,
   }))()`);
   return { zips: r.zips.map((z) => unzip(Buffer.from(z, 'base64'))), status: r.status };
 }
+
+async function convert(name, bytes, attach = true) {
+  await load(name, bytes);
+  await evaluate(`document.querySelector('[data-role="attach"]').checked = ${attach}`);
+  const choice = await evaluate(`!document.querySelector('[data-role="choice"]').hidden`);
+  if (choice) await choose('pdf');
+  return download();
+}
+
+/* ---------- Calage ---------- */
+
+const choose = (v) => evaluate(`document.querySelector('[name="pdfshp-source"][value="${v}"]').click()`);
+const blocked = () => evaluate(`document.querySelector('[data-role="convert"]').disabled`);
+const fitText = () => evaluate(`document.querySelector('[data-role="fit"]').innerText`);
+const mouse = (type, x, y) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+/** Position d'un point papier (mm) à l'écran, page entière visible (cadrage initial), et l'inverse. */
+async function screen() {
+  const r = await evaluate(`(() => { const c = document.querySelector('[data-role="canvas"]'); c.scrollIntoView({ block: 'center' }); const b = c.getBoundingClientRect(); return [b.left + c.clientLeft, b.top + c.clientTop, c.clientWidth, c.clientHeight]; })()`);
+  const w = 595 * MM, h = 842 * MM, k = Math.min((r[2] - 16) / w, (r[3] - 16) / h);
+  const x0 = r[0] + (r[2] - w * k) / 2, y0 = r[1] + (r[3] - h * k) / 2;
+  return { to: ([x, y]) => [Math.round(x0 + x * k), Math.round(y0 + (h - y) * k)], from: ([x, y]) => [(x - x0) / k, h - (y - y0) / k] };
+}
+/** Clique les repères au pixel entier le plus proche ; renvoie leur position papier exacte. */
+async function place(points) {
+  const s = await screen(), out = [];
+  for (const p of points) {
+    const px = s.to(p);
+    await mouse('mousePressed', ...px); await mouse('mouseReleased', ...px);
+    out.push(s.from(px));
+  }
+  return out;
+}
+/** Saisit une valeur au clavier de l'outil ; sel : sélecteur du champ. */
+const type = (sel, v) => evaluate(`(() => { const e = document.querySelector('${sel}'); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+async function fill(coords, digits = 4) {
+  for (const [i, c] of coords.entries()) for (const k of [0, 1]) await type(`[data-coord="${i}${k}"]`, typeof c[k] === 'string' ? c[k] : c[k].toLocaleString('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+  await sleep(350);
+}
+const setSystem = (v) => evaluate(`(() => { const e = document.querySelector('[data-role="epsg"]'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+/** Similitude du test : papier (mm) → Lambert-93, 1/1500, plan tourné de 30° vers la gauche. */
+const TURN = Math.PI / 6;
+const truth = ([x, y], m = 1.5, t = TURN) => [652000 + m * (Math.cos(t) * x - Math.sin(t) * y), 6862000 + m * (Math.sin(t) * x + Math.cos(t) * y)];
+const TRIO = [[25, 30], [190, 60], [70, 270]];
+const RED = [[50 * MM, 50 * MM], [300 * MM, 50 * MM]]; // trait rouge plein de DRAWING
+const redLine = (L) => L.polylignes.recs[L.polylignes.rows.findIndex((r) => r.couleur === '#ff0000' && r.tirets === 'plein')];
+const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const L93_WKT = 'PROJCS["RGF_1993_Lambert_93",GEOGCS["GCS_RGF_1993",DATUM["D_RGF_1993",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",700000.0],PARAMETER["False_Northing",6600000.0],PARAMETER["Central_Meridian",3.0],PARAMETER["Standard_Parallel_1",49.0],PARAMETER["Standard_Parallel_2",44.0],PARAMETER["Latitude_Of_Origin",46.5],UNIT["Meter",1.0]]'; // epsg.io/2154.esriwkt
+/** Projection Lambert-93 (conique conforme sécante, formules EPSG 9802), indépendante de l'outil. */
+const L93 = (() => {
+  const a = 6378137, f = 1 / 298.257222101, e = Math.sqrt(f * (2 - f)), R = Math.PI / 180;
+  const m = (p) => Math.cos(p) / Math.sqrt(1 - (e * Math.sin(p)) ** 2);
+  const t = (p) => Math.tan(Math.PI / 4 - p / 2) / ((1 - e * Math.sin(p)) / (1 + e * Math.sin(p))) ** (e / 2);
+  const p1 = 49 * R, p2 = 44 * R, n = Math.log(m(p1) / m(p2)) / Math.log(t(p1) / t(p2)), F = m(p1) / (n * t(p1) ** n), r = (p) => a * F * t(p) ** n, r0 = r(46.5 * R);
+  return {
+    fwd: ([lon, lat]) => { const q = n * (lon - 3) * R, d = r(lat * R); return [700000 + d * Math.sin(q), 6600000 + r0 - d * Math.cos(q)]; },
+    inv: ([X, Y]) => {
+      const x = X - 700000, y = r0 - (Y - 6600000), T = (Math.hypot(x, y) / (a * F)) ** (1 / n);
+      let p = Math.PI / 2 - 2 * Math.atan(T);
+      for (let i = 0; i < 10; i++) p = Math.PI / 2 - 2 * Math.atan(T * ((1 - e * Math.sin(p)) / (1 + e * Math.sin(p))) ** (e / 2));
+      return [3 + Math.atan2(x, y) / n / R, p / R];
+    },
+  };
+})();
+// Même dessin + un rectangle plat (hauteur nulle), qui doit rester une ligne après rotation.
+const FLAT_RECT = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', PAGE().replace('/Contents 4 0 R', '/Contents [6 0 R 4 0 R]'), DRAWING, FONT, stream('q 1 0 1 rg 333.3 97.7 51.3 0 re f Q')]);
 
 // Talus : ligne HAUT (calque 6), 8 barbules accrochées + 1 isolée + 1 sur la grille (calque 7 BARB), grille (calque 8),
 // 6 tirets posés sur la ligne HAUT (calque 9 TIRETS : pas des barbules).
@@ -309,6 +384,106 @@ try {
     const rows = layers(k2.zips[0]).polylignes.rows;
     check(rows.filter((r) => r.categorie === 'BARB').length === 10 && rows.filter((r) => r.categorie === 'HAUT').length === 1, 'option décochée : barbules dans leur calque');
   }
+
+  // 6. Calage par 3 repères.
+  const near3 = (a, b, d) => gap(a[0], truth(b[0])) < d && gap(a[1], truth(b[1])) < d;
+  await load('cale.pdf', FLAT_RECT);
+  check(!(await blocked()) && /n'est pas géoréférencé/.test(await evaluate('document.body.innerText')), 'import : aperçu et invitation au calage sans conversion, export en mm possible');
+  const p1 = await place(TRIO);
+  check(await blocked() && /Il manque : X et Y du point 1/.test(await fitText()), `saisie incomplète : export bloqué (${(await fitText()).slice(0, 60)}…)`);
+  await fill(p1.map((q) => truth(q)));
+  const auto = await evaluate(`['scale', 'rotation'].map((r) => document.querySelector('[data-role="' + r + '"]').value.replace(/\\s/g, ''))`);
+  check(auto[0] === '1500' && auto[1] === '-30', `échelle et rotation proposées (1/${auto[0]}, ${auto[1]}°)`);
+  const c1 = await download();
+  if (c1.zips.length) {
+    const f = c1.zips[0], L = layers(f), red = redLine(L);
+    check(near3(red, RED, 1e-3), `Lambert-93 : coordonnées attendues à 1 mm près (${red[0].map((v) => v.toFixed(3))})`);
+    check(Object.keys(L).every((b) => f[`${b}.prj`].toString() === L93_WKT), 'Lambert-93 : .prj = WKT ESRI de référence');
+    check(L.polygones.recs.length === 2 && L.polylignes.rows.some((r) => r.couleur === '#ff00ff'), 'rectangle plat : reste une ligne après rotation');
+    check(near(L.points.rows.find((r) => r.texte_lbl).angle, 30, 1e-3), 'angle des textes : rotation du plan ajoutée');
+    if (args.save) for (const [n, b] of Object.entries(f)) { mkdirSync(join(args.save, 'l93'), { recursive: true }); writeFileSync(join(args.save, 'l93', n), b); }
+  } else check(false, 'Lambert-93 : un ZIP');
+
+  // Échelle imposée : respectée, centrée sur les points, contradiction signalée.
+  await type('[data-role="scale"]', '1/2000'); await sleep(350);
+  check(/Échelle imposée 1\/2\s000, mais les points donnent 1\/1\s500/.test(await fitText()), 'échelle imposée contradictoire : avertissement');
+  const c2 = await download();
+  if (c2.zips.length) {
+    const red = redLine(layers(c2.zips[0]));
+    const mid = [0, 1].map((k) => p1.reduce((s, q) => s + q[k], 0) / 3), want = RED.map((q) => { const [gx, gy] = truth(mid), [dx, dy] = truth([q[0] - mid[0], q[1] - mid[1]], 2); return [gx + dx - 652000, gy + dy - 6862000]; });
+    check(near(gap(...red), 250 * MM * 2, 1e-3) && gap(red[0], want[0]) < 1e-3 && gap(red[1], want[1]) < 1e-3, `échelle imposée 1/2000 respectée (${gap(...red).toFixed(3)} m)`);
+  } else check(false, 'échelle imposée : un ZIP');
+  await type('[data-role="scale"]', '1500'); await type('[data-role="rotation"]', '-29,5'); await sleep(350);
+  const c3 = await download();
+  if (c3.zips.length) {
+    const [a, b] = redLine(layers(c3.zips[0]));
+    check(near((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI, 29.5, 1e-6) && near(gap(a, b), 250 * MM * 1.5, 1e-3), 'rotation imposée -29,5° et échelle imposée 1/1500 respectées');
+  } else check(false, 'rotation imposée : un ZIP');
+  await type('[data-role="scale"]', ''); await type('[data-role="rotation"]', '');
+
+  await place([[100, 100]]); await sleep(50);
+  check(/Calage cohérent/.test(await fitText()), 'clic égaré après les 3 repères : rien ne bouge');
+
+  // Repère glissé : son point papier suit.
+  const s = await screen(), from = s.to(TRIO[1]), to = [from[0] - 40, from[1] - 25];
+  await mouse('mousePressed', ...from); await mouse('mouseMoved', from[0] - 20, from[1] - 10); await mouse('mouseMoved', ...to); await mouse('mouseReleased', ...to);
+  await sleep(50);
+  check(/Écart important/.test(await fitText()), 'repère glissé loin de sa position : écart signalé');
+  await fill([truth(p1[0]), truth(s.from(to)), truth(p1[2])]);
+  check(/Calage cohérent/.test(await fitText()), 'repère glissé : position prise en compte');
+
+  // Refus.
+  await fill([truth(p1[0]).reverse(), truth(s.from(to)), truth(p1[2])]);
+  check(await blocked() && /Point 1 : X et Y semblent inversés/.test(await fitText()), 'X/Y inversés : refusés');
+  await fill([['652 0x', '1'], truth(s.from(to)), truth(p1[2])]);
+  check(await blocked() && /X du point 1 doit être un nombre valide/.test(await fitText()), 'nombre illisible : refusé');
+  await fill([1, 2, 3].map((i) => truth([20 * i, 10 * i])));
+  check(await blocked() && /coordonnées saisies sont confondues ou presque alignées/.test(await fitText()), 'coordonnées alignées : refusées');
+  await evaluate(`document.querySelector('[data-role="wipe"]').click()`);
+  const c4 = await download();
+  check(c4.zips.length === 1 && !Object.keys(c4.zips[0]).some((n) => n.endsWith('.prj')) && near(redLine(layers(c4.zips[0]))[0][0], 50 * MM, 1e-3), 'calage effacé : retour aux mm papier, sans .prj');
+  const line = await place([[30, 40], [100, 140], [170, 240]]);
+  await fill(line.map((q) => truth(q)));
+  check(await blocked() && /repères du plan sont confondus ou presque alignés/.test(await fitText()) && !(await download()).zips.length, 'repères alignés : refusés, aucun ZIP');
+
+  // WGS 84 : longitudes/latitudes issues de points Lambert-93, résultat reprojeté en Lambert-93.
+  check(gap(L93.fwd(L93.inv([652000, 6862000])), [652000, 6862000]) < 1e-6, 'projection du test : aller-retour');
+  await load('wgs.pdf', PLAIN);
+  await setSystem(4326);
+  const p2 = await place(TRIO);
+  await fill(p2.map((q) => L93.inv(truth(q))), 9);
+  const c5 = await download();
+  if (c5.zips.length) {
+    const f = c5.zips[0], red = redLine(layers(f)), back = red.map(L93.fwd);
+    check(near3(back, RED, 5e-3), `WGS 84 : à ${Math.max(gap(back[0], truth(RED[0])), gap(back[1], truth(RED[1]))).toFixed(4)} m de la position attendue (${red[0].map((v) => v.toFixed(7))})`);
+    check(Object.keys(f).filter((n) => n.endsWith('.prj')).every((n) => /^GEOGCS\["GCS_WGS_1984"/.test(f[n].toString())), 'WGS 84 : .prj');
+    check(/Calé par 3 points en WGS 84/.test(c5.status), 'WGS 84 : message final');
+  } else check(false, 'WGS 84 : un ZIP');
+
+  // Deux pages : seule la page calée est exportée.
+  await setSystem(2154);
+  await load('deux.pdf', TWO);
+  await evaluate(`(() => { const e = document.querySelector('[data-role="page"]'); e.value = '1'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await fill((await place(TRIO)).map((q) => truth(q)));
+  check(/Seule la page 2 sera exportée/.test(await fitText()), '2 pages : page exportée annoncée');
+  const c6 = await download();
+  if (c6.zips.length) {
+    const L = layers(c6.zips[0]);
+    check(L.polylignes.recs.length === 4 && L.polylignes.rows.every((r) => r.page === 2) && near3(redLine(L), RED, 1e-3) && /Seule la page 2 est exportée/.test(c6.status), '2 pages : page 2 seule, calée');
+  } else check(false, '2 pages calées : un ZIP');
+
+  // GeoPDF : choix obligatoire (le choix « PDF » est vérifié en 2).
+  await load('carte.pdf', GEO);
+  check(await blocked() && /contient déjà un géoréférencement \(EPSG:4326\)/.test(await evaluate('document.body.innerText')) && !(await download()).zips.length, 'GeoPDF : signalé dès l\'import, export bloqué sans choix');
+  await choose('points');
+  check(await blocked(), 'GeoPDF, saisie choisie : export bloqué tant que rien n\'est saisi');
+  await fill((await place(TRIO)).map((q) => truth(q)));
+  const c7 = await download();
+  check(c7.zips.length === 1 && c7.zips[0]['polylignes.prj'].toString() === L93_WKT && near3(redLine(layers(c7.zips[0])), RED, 1e-3), 'GeoPDF, saisie choisie : Lambert-93 saisi, pas le géoréférencement du PDF');
+  await choose('pdf');
+  const c8 = await download();
+  check(c8.zips.length === 1 && /WGS_1984/.test(c8.zips[0]['polylignes.prj']) && near(redLine(layers(c8.zips[0]))[0][0], 2 + 50 / 595), 'GeoPDF, retour au géoréférencement du PDF');
+  check(!consoleErrors.length, `console sans erreur (${consoleErrors.join(' | ')})`);
 } catch (e) {
   failures.push(e.message); console.error('KO', e.message);
 } finally {

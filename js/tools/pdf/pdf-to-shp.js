@@ -6,24 +6,24 @@
  * peints d'un seul ordre), polylignes.shp, polygones.shp (formes fermées) ; chacun avec .shx, .dbf,
  * .cpg (+ .prj si CRS connu), le tout dans un ZIP ; un type absent ne produit aucun fichier.
  * La catégorie de légende (calque OCG, sinon style) est un attribut : categorie.
- * Coordonnées : GeoPDF lu (/VP /Measure GPTS/LPTS + WKT/EPSG, à défaut /LGIDict /CTM) ;
- * sinon millimètres sur papier, origine en bas à gauche, sans .prj.
+ * L'analyse se fait dès l'import (aperçu zoomable, plan-viewer.js) ; la conversion la réutilise.
+ * Coordonnées, au choix :
+ * - calage par 3 repères cliqués sur l'aperçu, en Lambert-93 ou WGS 84 (plan-calage.js), une seule page exportée ;
+ * - GeoPDF lu (/VP /Measure GPTS/LPTS + WKT/EPSG, à défaut /LGIDict /CTM) : l'utilisateur choisit entre les deux ;
+ * - sans saisie ni GeoPDF : millimètres sur papier, origine en bas à gauche, sans .prj.
  */
-import { bindDropzone, createDropzone, createSecurityUI, showError } from '../shared/security-tool-ui.js';
+import { bindDropzone, createDropzone, createSecurityUI, escapeHtml, showError } from '../shared/security-tool-ui.js';
 import { loadScriptLib } from '../shared/dom-to-pdf.js';
+import { formatNumber, parseNumber } from '../shared/calculation-utils.js';
 import { ZipWriter } from '../video/editor/export/formats.js';
-import { extractPage, fmtSize, nextFrame, PDFJS_LIB, PDFJS_WORKER, previewSvg } from './pdf-to-dxf.js';
+import { extractPage, fmtSize, nextFrame, PDFJS_LIB, PDFJS_WORKER } from './pdf-to-dxf.js';
+import { checkCoord, fmt, GEOGCS, solveCalage, SYSTEMS } from './plan-calage.js';
+import { createPlanViewer } from './plan-viewer.js';
 
 const MM = 25.4 / 72;
 const DOT = 0.05; // mm : un tracé plus petit que ça devient un point
-const DEG = 'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
-const GEOGCS = {
-  4326: `GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],${DEG}`,
-  4258: `GEOGCS["GCS_ETRS_1989",DATUM["D_ETRS_1989",SPHEROID["GRS_1980",6378137.0,298.257222101]],${DEG}`,
-  4269: `GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],${DEG}`,
-};
-const EMPTY_PREVIEW = '<div class="doc2pdf-empty">L\'aperçu du dessin apparaîtra après conversion</div>';
-const NOTE = 'Pour plans et cartes vectoriels. Un seul Shapefile (.shp, .shx, .dbf, .cpg) par type de géométrie, toutes catégories confondues : points.shp (points et textes), multipoints.shp (plusieurs points dessinés d\'un seul trait), polylignes.shp, polygones.shp (formes fermées) ; un type absent du PDF ne crée aucun fichier. Attributs : id_obj (identifiant unique), categorie (calque du PDF, sinon style : à utiliser pour une symbologie catégorisée), calque_src (nom exact du calque), couleur, epaisseur (mm), texte_lbl (texte), plus page, tirets, contour, hauteur et angle selon le type. Option barbules : un trait de moins de 5 mm qui touche la ligne d\'un autre calque (barbule de talus, hachure) prend la categorie de cette ligne, si la majorité des traits courts de son calque y sont accrochés ; calque_src garde le calque d\'origine. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj, à caler dans votre SIG. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
+const EMPTY_PREVIEW = '<div class="doc2pdf-empty">L\'aperçu du dessin apparaîtra dès l\'import</div>';
+const NOTE = 'Pour plans et cartes vectoriels. Un seul Shapefile (.shp, .shx, .dbf, .cpg) par type de géométrie, toutes catégories confondues : points.shp (points et textes), multipoints.shp (plusieurs points dessinés d\'un seul trait), polylignes.shp, polygones.shp (formes fermées) ; un type absent du PDF ne crée aucun fichier. Attributs : id_obj (identifiant unique), categorie (calque du PDF, sinon style : à utiliser pour une symbologie catégorisée), calque_src (nom exact du calque), couleur, epaisseur (mm), texte_lbl (texte), plus page, tirets, contour, hauteur et angle selon le type. Option barbules : un trait de moins de 5 mm qui touche la ligne d\'un autre calque (barbule de talus, hachure) prend la categorie de cette ligne, si la majorité des traits courts de son calque y sont accrochés ; calque_src garde le calque d\'origine. Un GeoPDF (géoréférencement /VP, /Measure, /LGIDict) est projeté en coordonnées réelles avec un fichier .prj ; sinon, calez le plan : cliquez 3 repères sur l\'aperçu et saisissez leurs coordonnées en Lambert-93 ou WGS 84. Le plan est mis à l\'échelle et tourné sans être déformé ; épaisseur et hauteur des textes restent en mm papier. Sans calage, les coordonnées sont en millimètres sur le papier (origine en bas à gauche), sans .prj. Les trous des polygones et les images ne sont pas repris. Un PDF scanné est refusé.';
 
 let state = null;
 
@@ -246,13 +246,21 @@ export function attachTicks(paths) {
   return { target, orphans };
 }
 
+/** Double aire signée : > 0 = sens trigonométrique. */
+const area2 = (pts) => {
+  let a = 0;
+  for (let k = 0, j = pts.length - 1; k < pts.length; j = k++) a += (pts[j][0] - pts[k][0]) * (pts[j][1] + pts[k][1]);
+  return a;
+};
+
 /**
  * Pages → { points, multipoints, lines, polys, attached, orphans } ; attributs de chaque forme : id_obj (unique),
  * categorie (calque OCG du PDF, sinon style), calque_src (nom exact du calque ou ''), couleur, epaisseur, texte_lbl…
  * Une barbule rattachée (si attach) prend la categorie de sa ligne porteuse. Les tracés ponctuels peints par un même
- * ordre (op) forment un MultiPoint. place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; layerName : id OCG → nom.
+ * ordre (op) forment un MultiPoint. place(i) : transformation (xmm, ymm) → [X, Y] de la page i ; turn : rotation
+ * du plan (degrés, sens trigonométrique) à ajouter à l'angle des textes ; layerName : id OCG → nom.
  */
-export function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach = false } = {}) {
+export function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, attach = false, turn = 0 } = {}) {
   const lines = [], polys = [], points = [], multipoints = [];
   let attached = 0, orphans = 0;
   const calque = (id) => (id ? layerName[id] || id : '');
@@ -274,17 +282,14 @@ export function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, a
       }
       const tirets = path.stroke ? dashKind(path.dash, path.lw) : '';
       const pts = path.pts.map(([x, y]) => T(x, y));
-      if (path.closed && pts.length >= 3) {
-        let area = 0;
-        for (let k = 0, j = pts.length - 1; k < pts.length; j = k++) area += (pts[j][0] - pts[k][0]) * (pts[j][1] + pts[k][1]);
-        if (area !== 0) {
-          if (area > 0) pts.reverse(); // area > 0 = sens trigonométrique ; anneau extérieur ESRI : sens horaire
-          const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
-          if (fx !== lx || fy !== ly) pts.push([fx, fy]);
-          const couleur = hex(path.fill || path.stroke);
-          polys.push({ pts, attrs: { categorie: cat(path.layer, `surface ${couleur}`), calque_src, couleur, epaisseur: path.lw || undefined, page, contour: hex(path.stroke), tirets } });
-          return;
-        }
+      // Aire nulle testée sur le papier : après rotation, l'arrondi donnerait une aire minuscule à une forme plate.
+      if (path.closed && pts.length >= 3 && area2(path.pts) !== 0) {
+        if (area2(pts) > 0) pts.reverse(); // anneau extérieur ESRI : sens horaire
+        const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
+        if (fx !== lx || fy !== ly) pts.push([fx, fy]);
+        const couleur = hex(path.fill || path.stroke);
+        polys.push({ pts, attrs: { categorie: cat(path.layer, `surface ${couleur}`), calque_src, couleur, epaisseur: path.lw || undefined, page, contour: hex(path.stroke), tirets } });
+        return;
       }
       const couleur = hex(path.stroke || path.fill);
       const categorie = ticks.target.has(idx) ? cat(ticks.target.get(idx)) : cat(path.layer, `trait ${couleur} ${path.lw.toFixed(2)} mm ${tirets || 'plein'}`);
@@ -292,7 +297,7 @@ export function collect(pages, place, { layerName = {}, pageNo = (i) => i + 1, a
     });
     for (const d of dots.values()) (d.pts.length > 1 ? multipoints : points).push(d);
     for (const t of p.texts) {
-      points.push({ pts: [T(t.x, t.y)], attrs: { categorie: cat(t.layer, 'texte'), calque_src: calque(t.layer), couleur: hex(t.color), texte_lbl: t.str, page, hauteur: t.h, angle: t.rot } });
+      points.push({ pts: [T(t.x, t.y)], attrs: { categorie: cat(t.layer, 'texte'), calque_src: calque(t.layer), couleur: hex(t.color), texte_lbl: t.str, page, hauteur: t.h, angle: turn ? ((t.rot + turn + 540) % 360 + 360) % 360 - 180 : t.rot } });
     }
   });
   let id = 0;
@@ -410,6 +415,38 @@ export function buildShapefiles(geom, prj) {
 
 /* ---------- Outil ---------- */
 
+const CONVERT = 'Convertir et télécharger le .zip (Shapefile)';
+const blankCalage = () => ({ marks: [null, null, null], text: [['', ''], ['', ''], ['', '']], scale: '', rotation: '' });
+const isBlank = (c) => !c.marks.some(Boolean) && !c.text.flat().some((t) => t.trim()) && !c.scale.trim() && !c.rotation.trim();
+const readNumber = (text, label) => parseNumber(text.replace('−', '-'), label);
+const plural = (n, word) => `${formatNumber(n)} ${word}${n > 1 ? 's' : ''}`;
+
+/**
+ * Saisie d'une page → { missing } (texte de ce qui manque), ou le résultat de solveCalage.
+ * Lève une erreur avec un message affichable, et `field` ([point, axe], 'scale' ou 'rotation') si un champ est en cause.
+ */
+function readCalage(c, epsg) {
+  const guard = (field, fn) => { try { return fn(); } catch (e) { e.field = field; throw e; } };
+  const { names } = SYSTEMS[epsg];
+  const missing = [];
+  const coords = c.text.map((pair, i) => {
+    const xy = pair.map((t, k) => (t.trim() ? guard([i, k], () => readNumber(t, `${names[k]} du point ${i + 1}`)) : null));
+    if (!c.marks[i]) missing.push(`repère ${i + 1} sur l'aperçu`);
+    const lack = names.filter((_, k) => xy[k] === null);
+    if (lack.length) missing.push(`${lack.join(' et ')} du point ${i + 1}`);
+    else guard([i], () => checkCoord(xy, epsg, `Point ${i + 1}`));
+    return xy;
+  });
+  const scale = c.scale.trim() ? guard('scale', () => {
+    const v = readNumber(c.scale.replace(/^\s*1\s*[/:]/, ''), 'L\'échelle');
+    if (!(v > 0)) throw new Error('L\'échelle doit être un nombre positif, par exemple 1500 pour 1/1500.');
+    return v;
+  }) : null;
+  const rotation = c.rotation.trim() ? guard('rotation', () => readNumber(c.rotation.replace('°', ''), 'La rotation')) : null;
+  if (missing.length) return { missing: missing.join(', ') };
+  return solveCalage({ paper: c.marks, coords, epsg, scale, rotation });
+}
+
 export function mount(container, ctx) {
   const ui = createSecurityUI(container, {
     content: `
@@ -423,47 +460,190 @@ export function mount(container, ctx) {
           </div>
           <button type="button" class="btn-remove-file" data-role="clear"><i data-lucide="trash-2"></i> Retirer</button>
         </div>
+        <div class="doc2pdf-preview" data-role="preview">${EMPTY_PREVIEW}</div>
+        <div class="pdfshp" data-role="work" hidden>
+          <fieldset class="pdfshp-choice" data-role="choice" hidden>
+            <legend>Ce PDF contient déjà un géoréférencement (<span data-role="crs"></span>). Que voulez-vous utiliser ?</legend>
+            <label class="pdfprot-check"><input type="radio" name="pdfshp-source" value="pdf" /> Garder le géoréférencement du PDF</label>
+            <label class="pdfprot-check"><input type="radio" name="pdfshp-source" value="points" /> Utiliser ma saisie de coordonnées (3 points)</label>
+          </fieldset>
+          <p class="pdfshp-info" data-role="info"></p>
+          <div class="pdfshp-grid">
+            <div class="pdfshp-view">
+              <div class="pdfshp-bar">
+                <label data-role="page-field">Page <select data-role="page"></select></label>
+                <span class="pdfshp-zoom">
+                  <button type="button" class="btn-secondary" data-zoom="1.6" aria-label="Zoom avant" title="Zoom avant"><i data-lucide="zoom-in"></i></button>
+                  <button type="button" class="btn-secondary" data-zoom="0.625" aria-label="Zoom arrière" title="Zoom arrière"><i data-lucide="zoom-out"></i></button>
+                  <button type="button" class="btn-secondary" data-zoom="fit" aria-label="Voir toute la page" title="Voir toute la page"><i data-lucide="maximize"></i></button>
+                </span>
+              </div>
+              <canvas data-role="canvas" tabindex="0" role="application" aria-label="Aperçu du plan" aria-describedby="pdfshp-help"></canvas>
+              <p class="pdfprot-hint" id="pdfshp-help">Molette ou pincement : zoomer. Glisser : se déplacer. Clavier : flèches, + et −<span data-role="help-place"> ; clic ou Entrée : poser le repère choisi, puis le glisser pour l'ajuster</span>.</p>
+            </div>
+            <div class="pdfshp-panel" data-role="panel">
+              <label class="pdfprot-field">Système de coordonnées
+                <select data-role="epsg">${Object.entries(SYSTEMS).reverse().map(([k, s]) => `<option value="${k}"${k === '2154' ? ' selected' : ''}>${s.name} (${s.epsg})</option>`).join('')}</select>
+              </label>
+              ${[0, 1, 2].map((i) => `
+              <div class="pdfshp-point" role="group" aria-label="Point ${i + 1}">
+                <button type="button" class="pdfshp-num" data-point="${i}" aria-pressed="false">${i + 1}</button>
+                ${[0, 1].map((k) => `<label class="pdfprot-field"><span data-axis="${k}"></span><input type="text" autocomplete="off" data-coord="${i}${k}" /></label>`).join('')}
+                <span class="pdfprot-hint" data-gap="${i}"></span>
+              </div>`).join('')}
+              <div class="pdfshp-pair">
+                <label class="pdfprot-field">Échelle 1/<input type="text" autocomplete="off" inputmode="decimal" data-role="scale" aria-describedby="pdfshp-scale" /><span class="pdfprot-hint" id="pdfshp-scale"></span></label>
+                <label class="pdfprot-field">Rotation (°)<input type="text" autocomplete="off" data-role="rotation" aria-describedby="pdfshp-rotation" /><span class="pdfprot-hint" id="pdfshp-rotation"></span></label>
+              </div>
+              <div class="pdfshp-fit" data-role="fit" role="status" aria-live="polite"></div>
+              <button type="button" class="btn-secondary" data-role="wipe">Effacer le calage</button>
+            </div>
+          </div>
+        </div>
         <div class="img2pdf-options">
           <label class="pdfprot-check"><input type="checkbox" data-role="attach" checked /> Classer les barbules (talus, hachures) dans la catégorie de leur ligne</label>
         </div>
         <button type="button" class="btn-primary doc2pdf-convert" data-role="convert" disabled>
-          <i data-lucide="download"></i><span>Convertir et télécharger le .zip (Shapefile)</span>
+          <i data-lucide="download"></i><span>${CONVERT}</span>
         </button>
-        <div class="doc2pdf-preview" data-role="preview">${EMPTY_PREVIEW}</div>
         <p class="doc2pdf-note status-muted">${NOTE}</p>
       </div>`,
   });
 
-  state = { ui, file: null, busy: false, mounted: true, doc: null };
+  // work : analyse du PDF { pages, geoOf, layerName } ; calage : saisie de chaque page ; cur : page affichée ; active : repère à poser au prochain clic, -1 si aucun.
+  state = { ui, file: null, busy: false, mounted: true, doc: null, work: null, calage: [], cur: 0, active: 0 };
   const $ = (r) => ui.query(`[data-role="${r}"]`);
-  const fileBox = $('file'), convertBtn = $('convert'), clearBtn = $('clear'), preview = $('preview');
-  let dz = null;
+  const all = (sel) => [...ui.root.querySelectorAll(sel)];
+  const on = (el, type, fn) => el.addEventListener(type, fn, { signal: ui.signal });
+  const convertBtn = $('convert'), label = convertBtn.querySelector('span'), scaleIn = $('scale'), rotIn = $('rotation');
+  const inputs = all('[data-coord]');
+  let dz = null, typing = 0;
 
-  const render = () => {
-    const has = Boolean(state.file);
-    fileBox.hidden = !has;
-    if (has) {
-      $('name').textContent = state.file.name;
-      $('sub').textContent = fmtSize(state.file.size);
+  const epsg = () => Number($('epsg').value);
+  const calage = () => state.calage[state.cur];
+  const georef = () => Boolean(state.work?.geoOf.every(Boolean));
+  /** 'pdf', 'points', ou null si le PDF est géoréférencé et que le choix n'est pas fait. */
+  const source = () => (georef() ? ui.query('[name="pdfshp-source"]:checked')?.value ?? null : 'points');
+
+  /** Ce que l'export utilisera : { mode: 'pdf' | 'paper' | 'points', fit } ou { block, error, field } si l'export est impossible. */
+  function plan() {
+    const src = source();
+    if (src === null) return { block: 'Choisissez d\'abord quel géoréférencement utiliser.' };
+    if (src === 'pdf') return { mode: 'pdf' };
+    const c = calage();
+    if (isBlank(c)) {
+      const other = state.calage.findIndex((o) => !isBlank(o));
+      if (other >= 0) return { block: `Le calage est saisi sur la page ${other + 1} : revenez à cette page pour l'exporter, ou effacez son calage.` };
+      return georef() ? { block: 'Cliquez 3 repères sur l\'aperçu, puis saisissez leurs coordonnées.' } : { mode: 'paper' };
     }
-    convertBtn.disabled = !has || state.busy;
-    clearBtn.disabled = state.busy;
-    $('attach').disabled = state.busy;
-    dz?.setDisabled(state.busy);
-  };
-  const reset = () => { ui.setStatus(''); preview.innerHTML = EMPTY_PREVIEW; };
+    const page = state.work.pages[state.cur];
+    if (!page.paths.length && !page.texts.length) return { block: `La page ${state.cur + 1} ne contient aucune géométrie vectorielle.`, error: true };
+    try {
+      const fit = readCalage(c, epsg());
+      return fit.missing ? { block: `Il manque : ${fit.missing}.` } : { mode: 'points', fit };
+    } catch (e) {
+      return { block: e.message, error: true, field: e.field };
+    }
+  }
 
-  dz = bindDropzone(ui, { id: 'pdf', multiple: false, onFiles: ([file]) => { state.file = file; reset(); render(); } });
-  clearBtn.addEventListener('click', () => { state.file = null; reset(); render(); }, { signal: ui.signal });
+  const viewer = createPlanViewer($('canvas'), {
+    signal: ui.signal,
+    onPlace(p) {
+      const { marks } = calage();
+      if (state.busy || state.active < 0) return;
+      marks[state.active] = p;
+      state.active = marks.findIndex((m) => !m); // -1 quand tout est posé : un clic égaré ne déplace rien
+      render();
+    },
+    onMove(i, p) { if (!state.busy) { calage().marks[i] = p; render(); } },
+    onSelect(i) { state.active = i; render(); },
+  });
 
-  convertBtn.addEventListener('click', async () => {
-    if (state.busy || !state.file) return;
+  function render() {
+    clearTimeout(typing);
+    const { file, work, busy } = state;
+    $('file').hidden = !file;
+    if (file) {
+      $('name').textContent = file.name;
+      $('sub').textContent = [fmtSize(file.size), ...(work ? [plural(work.pages.length, 'page'), plural(work.pages.reduce((n, p) => n + p.paths.length + p.texts.length, 0), 'objet')] : [])].join(' · ');
+    }
+    $('clear').disabled = $('attach').disabled = busy;
+    dz?.setDisabled(busy);
+    $('preview').hidden = Boolean(work);
+    $('work').hidden = !work;
+    const p = work && plan();
+    convertBtn.disabled = busy || !work || Boolean(p.block);
+    if (!work) return;
+
+    const points = source() === 'points', c = calage(), sys = SYSTEMS[epsg()];
+    $('panel').hidden = $('help-place').hidden = !points;
+    all('.pdfshp-panel :is(input, select, button), .pdfshp-choice input, [data-role="page"]').forEach((el) => { el.disabled = busy; });
+    viewer.setMarks(points ? c.marks : null, state.active);
+    if (!points) return;
+    all('[data-point]').forEach((b, i) => {
+      b.setAttribute('aria-pressed', String(i === state.active));
+      b.setAttribute('aria-label', `Repère ${i + 1}, ${c.marks[i] ? 'posé' : 'à poser'}`);
+      b.classList.toggle('is-set', Boolean(c.marks[i]));
+    });
+    all('[data-axis]').forEach((s) => { s.textContent = sys.axes[s.dataset.axis]; });
+    inputs.forEach((el) => {
+      const [i, k] = [...el.dataset.coord].map(Number);
+      if (el.value !== c.text[i][k]) el.value = c.text[i][k];
+      el.inputMode = sys.geographic ? 'text' : 'decimal'; // longitude négative : le pavé décimal d'iOS n'a pas de signe moins
+      el.placeholder = [['ex. 652 469,02', 'ex. 6 862 035,26'], ['ex. 2,352200', 'ex. 48,856600']][sys.geographic ? 1 : 0][k];
+      el.setAttribute('aria-invalid', String(Array.isArray(p.field) && p.field[0] === i && (p.field[1] ?? k) === k));
+    });
+    const fit = p.fit;
+    all('[data-gap]').forEach((s, i) => { s.textContent = fit && i !== state.active ? `Écart : ${fmt(fit.residuals[i], 2)} m` : i === state.active ? `Cliquez ${c.marks[i] ? 'sa nouvelle position' : 'ce repère'} sur l'aperçu` : c.marks[i] ? 'Repère posé' : 'Repère à poser'; });
+    for (const [el, key, digits, unit] of [[scaleIn, 'scale', 1, '1/'], [rotIn, 'rotation', 3, '']]) {
+      const imposed = c[key].trim(), free = fit && fmt(fit.free[key], digits);
+      // Champ vide = valeur calculée, affichée dans le champ (pas pendant que l'utilisateur l'efface pour en saisir une autre).
+      if (imposed) { if (el.value !== c[key]) el.value = c[key]; }
+      else if (document.activeElement !== el) el.value = fit ? fmt(fit[key], digits) : '';
+      el.setAttribute('aria-invalid', String(p.field === key));
+      ui.query(`#pdfshp-${key}`).textContent = (el === rotIn ? 'Sens horaire. ' : '') + (imposed
+        ? `Imposée${free ? ` ; les points donnent ${unit}${free}` : ''}. Videz le champ pour la calculer.`
+        : fit ? 'Proposée d\'après les points, modifiable.' : 'Facultative : calculée avec les 3 points.');
+    }
+    $('wipe').disabled = busy || isBlank(c);
+    const lines = p.block ? [p.block] : fit ? (fit.warnings.length ? fit.warnings : ['Calage cohérent.']) : ['Sans calage, l\'export reste en millimètres sur le papier.'];
+    if (fit && work.pages.length > 1) lines.push(`Seule la page ${state.cur + 1} sera exportée.`);
+    $('fit').dataset.state = p.error ? 'error' : fit ? (fit.warnings.length ? 'warning' : 'success') : 'muted';
+    const html = lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('');
+    if ($('fit').innerHTML !== html) $('fit').innerHTML = html; // pas de relecture par le lecteur d'écran si rien ne change
+  }
+
+  function showPage(i) {
+    state.cur = i;
+    state.active = state.calage[i].marks.findIndex((m) => !m);
+    render(); // d'abord visible : la visionneuse mesure son canvas
+    viewer.setPage(state.work.pages[i]);
+  }
+  function reset(file) {
+    Object.assign(state, { file, work: null, calage: [], cur: 0, active: 0 });
+    viewer.setPage(null);
+    ui.setStatus('');
+    render();
+  }
+
+  /** Exécute une étape longue : interface bloquée, erreurs affichées, bouton rétabli. */
+  async function run(task, fallback) {
     state.busy = true;
     render();
-    reset();
-    const label = convertBtn.querySelector('span');
-    const original = label.textContent;
-    const file = state.file;
+    try {
+      await task();
+    } catch (err) {
+      showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, fallback);
+    } finally {
+      if (state?.mounted) {
+        label.textContent = CONVERT;
+        state.busy = false;
+        render();
+      }
+    }
+  }
+
+  async function analyze(file) {
     let doc = null;
     try {
       label.textContent = 'Chargement du moteur PDF…';
@@ -480,6 +660,7 @@ export function mount(container, ctx) {
         if (e?.name === 'PasswordException') throw new Error('PDF protégé par mot de passe : retirez-le d\'abord avec « Suppresseur de mots de passe PDF ».');
         throw e;
       }
+      if (!state?.mounted) return;
       state.doc = doc;
 
       const pages = [];
@@ -494,8 +675,8 @@ export function mount(container, ctx) {
       if (!pages.some((p) => p.paths.length || p.texts.length)) {
         const images = pages.reduce((n, p) => n + p.images, 0);
         ui.setStatus(images
-          ? 'Aucune géométrie vectorielle : ce PDF semble scanné (pages en images). Aucun fichier créé. Utilisez un PDF exporté depuis un logiciel de CAO, de SIG ou de dessin.'
-          : 'Aucune géométrie vectorielle trouvée dans ce PDF. Aucun fichier créé.', 'error');
+          ? 'Aucune géométrie vectorielle : ce PDF semble scanné (pages en images). Conversion impossible. Utilisez un PDF exporté depuis un logiciel de CAO, de SIG ou de dessin.'
+          : 'Aucune géométrie vectorielle trouvée dans ce PDF. Conversion impossible.', 'error');
         return;
       }
 
@@ -506,52 +687,85 @@ export function mount(container, ctx) {
       // Calques OCG : id → nom, pour nommer les catégories.
       const layerName = {};
       try { for (const [id, g] of Object.entries((await doc.getOptionalContentConfig())?.getGroups() || {})) layerName[id] = g?.name || id; } catch (_) { /* PDF sans calques */ }
-
-      label.textContent = 'Écriture des Shapefiles…';
-      const base = (file.name.replace(/\.pdf$/i, '') || 'dessin').replace(/[\\/:*?"<>|]/g, '_');
-      const attach = $('attach').checked;
-      let geom, prj = null, geoNote = null;
-      if (geoOf.every(Boolean)) {
-        geom = collect(pages, (i) => geoOf[i].T, { layerName, attach });
-        prj = geoOf[0].prj;
-        geoNote = `géoréférencé (${geoOf[0].crs})`;
-      } else {
-        // Pages côte à côte comme dans le DXF, pour qu'elles ne se superposent pas.
-        // shortcut: PDF multipage dont seules certaines pages sont géoréférencées = coordonnées papier, extraire les pages d'abord si besoin
-        let x0 = 0;
-        const offs = pages.map((p) => { const off = x0; x0 += p.w + Math.max(10, p.w * 0.05); return off; });
-        geom = collect(pages, (i) => (x, y) => [x + offs[i], y], { layerName, attach });
-        if (geoOf.some(Boolean)) geoNote = 'géoréférencement ignoré : toutes les pages ne l\'ont pas, extrayez les pages géoréférencées dans un PDF à part';
-      }
-      const zip = new ZipWriter();
-      for (const [name, data] of Object.entries(buildShapefiles(geom, prj))) await zip.add(name, new Blob([data]), true);
-      const blob = zip.finish();
       if (!state?.mounted) return;
-      const outName = `${base}-shp.zip`;
-      ui.download(blob, outName, 'application/zip');
 
-      preview.innerHTML = `<div class="doc2pdf-grid pdf2dxf-grid">${pages.map((p, i) => `
-        <figure class="doc2pdf-page">${previewSvg(p)}<figcaption>Page ${i + 1}${geoOf[i] ? ' · géoréférencée' : ''}</figcaption></figure>`).join('')}</div>`;
-      const coords = geoNote && !/ignoré/.test(geoNote)
-        ? `Coordonnées réelles : ${geoNote}${geoOf.some((g) => g && !g.prj) ? ', sans .prj (projection non lue)' : ', .prj inclus'}.`
-        : `Aucun géoréférencement exploitable${geoNote ? ` (${geoNote})` : ''} : coordonnées en millimètres sur le papier, origine en bas à gauche, sans .prj.`;
-      const textes = geom.points.filter((p) => p.attrs.texte_lbl).length;
-      const parts = [[geom.points.length - textes, 'points'], [textes, 'textes'], [geom.multipoints.length, 'multipoints'], [geom.lines.length, 'polylignes'], [geom.polys.length, 'polygones']].filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
-      const cats = new Set([...geom.points, ...geom.multipoints, ...geom.lines, ...geom.polys].map((r) => r.attrs.categorie)).size;
-      ui.setStatus(`${outName} : ${parts.join(', ')}, un Shapefile par type de géométrie, ${cats} catégorie${cats > 1 ? 's' : ''}${Object.keys(layerName).length ? ' (calques du PDF)' : ' (PDF sans calques : par style)'}${geom.attached ? `, ${geom.attached} barbules classées avec leur ligne` : ''} · ${fmtSize(blob.size)}. ${coords}`, 'success');
-      ctx?.toast?.('Shapefiles générés.');
-    } catch (err) {
-      showError(ui, err instanceof Error ? new Error(`Erreur : ${err.message}`) : err, 'Conversion impossible.');
+      state.work = { pages, geoOf, layerName, geoFound: geos.length > 0 };
+      state.calage = pages.map(blankCalage);
+      const known = georef();
+      $('choice').hidden = !known;
+      all('[name="pdfshp-source"]').forEach((r) => { r.checked = false; });
+      $('crs').textContent = known ? geoOf[0].crs : '';
+      $('info').hidden = known;
+      $('info').textContent = `${geos.length ? 'Un géoréférencement a été trouvé dans ce PDF, mais il n\'est pas exploitable (pages pivotées, ou pages qui ne l\'ont pas toutes).' : 'Ce PDF n\'est pas géoréférencé.'} Pour que le plan se place au bon endroit dans QGIS, cliquez 3 repères éloignés les uns des autres et saisissez leurs coordonnées.`;
+      $('page-field').hidden = pages.length < 2;
+      $('page').innerHTML = pages.map((_, i) => `<option value="${i}">${i + 1} / ${pages.length}</option>`).join('');
+      showPage(0);
     } finally {
       try { await doc?.destroy(); } catch (_) { /* déjà libéré */ }
       if (state) state.doc = null;
-      if (state?.mounted) {
-        label.textContent = original;
-        state.busy = false;
-        render();
-      }
     }
-  }, { signal: ui.signal });
+  }
+
+  async function convert() {
+    const { file, cur, work: { pages, geoOf, layerName, geoFound } } = state;
+    const { mode, fit } = plan();
+    if (!mode) return;
+    ui.setStatus('');
+    label.textContent = 'Écriture des Shapefiles…';
+    await nextFrame(); await nextFrame(); // libellé affiché avant le calcul
+    const base = (file.name.replace(/\.pdf$/i, '') || 'dessin').replace(/[\\/:*?"<>|]/g, '_');
+    const attach = $('attach').checked;
+    let geom, prj = null, coords;
+    if (mode === 'points') {
+      const sys = SYSTEMS[epsg()];
+      geom = collect([pages[cur]], () => fit.T, { layerName, attach, pageNo: () => cur + 1, turn: -fit.rotation });
+      prj = fit.prj;
+      coords = `Calé par 3 points en ${sys.name} (${sys.epsg}), échelle 1/${fmt(fit.scale, 1)}, rotation ${fmt(fit.rotation, 2)}°, écart maximal ${fmt(Math.max(...fit.residuals), 2)} m, .prj inclus.${pages.length > 1 ? ` Seule la page ${cur + 1} est exportée.` : ''}${fit.warnings.length ? ` Attention : ${fit.warnings.join(' ')}` : ''}`;
+    } else if (mode === 'pdf') {
+      geom = collect(pages, (i) => geoOf[i].T, { layerName, attach });
+      prj = geoOf[0].prj;
+      coords = `Coordonnées réelles : géoréférencé (${geoOf[0].crs})${geoOf.some((g) => !g.prj) ? ', sans .prj (projection non lue)' : ', .prj inclus'}.`;
+    } else {
+      // Pages côte à côte comme dans le DXF, pour qu'elles ne se superposent pas.
+      // shortcut: PDF multipage dont seules certaines pages sont géoréférencées = coordonnées papier, extraire les pages d'abord si besoin
+      let x0 = 0;
+      const offs = pages.map((p) => { const off = x0; x0 += p.w + Math.max(10, p.w * 0.05); return off; });
+      geom = collect(pages, (i) => (x, y) => [x + offs[i], y], { layerName, attach });
+      coords = `${geoFound ? 'Géoréférencement du PDF inexploitable' : 'Aucun géoréférencement'} et aucun calage : coordonnées en millimètres sur le papier, origine en bas à gauche, sans .prj.`;
+    }
+    const zip = new ZipWriter();
+    for (const [name, data] of Object.entries(buildShapefiles(geom, prj))) await zip.add(name, new Blob([data]), true);
+    const blob = zip.finish();
+    if (!state?.mounted) return;
+    const outName = `${base}-shp.zip`;
+    ui.download(blob, outName, 'application/zip');
+
+    const textes = geom.points.filter((p) => p.attrs.texte_lbl).length;
+    const parts = [[geom.points.length - textes, 'points'], [textes, 'textes'], [geom.multipoints.length, 'multipoints'], [geom.lines.length, 'polylignes'], [geom.polys.length, 'polygones']].filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
+    const cats = new Set([...geom.points, ...geom.multipoints, ...geom.lines, ...geom.polys].map((r) => r.attrs.categorie)).size;
+    ui.setStatus(`${outName} : ${parts.join(', ')}, un Shapefile par type de géométrie, ${cats} catégorie${cats > 1 ? 's' : ''}${Object.keys(layerName).length ? ' (calques du PDF)' : ' (PDF sans calques : par style)'}${geom.attached ? `, ${geom.attached} barbules classées avec leur ligne` : ''} · ${fmtSize(blob.size)}. ${coords}`, 'success');
+    ctx?.toast?.('Shapefiles générés.');
+  }
+
+  dz = bindDropzone(ui, { id: 'pdf', multiple: false, onFiles: ([file]) => { reset(file); run(() => analyze(file), 'Lecture impossible.'); } });
+  on($('clear'), 'click', () => reset(null));
+  on(convertBtn, 'click', () => { if (!state.busy && state.work) run(convert, 'Conversion impossible.'); });
+  on($('page'), 'change', (e) => showPage(Number(e.target.value)));
+  on($('choice'), 'change', render);
+  on($('epsg'), 'change', render);
+  on($('wipe'), 'click', () => { state.calage[state.cur] = blankCalage(); state.active = 0; render(); });
+  all('[data-point]').forEach((b, i) => on(b, 'click', () => { state.active = i; render(); }));
+  all('[data-zoom]').forEach((b) => on(b, 'click', () => (b.dataset.zoom === 'fit' ? viewer.fit() : viewer.zoom(Number(b.dataset.zoom)))));
+  on($('panel'), 'input', ({ target }) => {
+    const c = calage(), at = target.dataset.coord;
+    if (at) c.text[at[0]][at[1]] = target.value;
+    else if (target === scaleIn) c.scale = target.value;
+    else if (target === rotIn) c.rotation = target.value;
+    else return;
+    clearTimeout(typing);
+    typing = setTimeout(() => { if (state?.mounted) render(); }, 250); // pas de message d'erreur à chaque frappe
+  });
+  on($('panel'), 'focusout', (e) => { if (e.target.matches('input')) setTimeout(() => { if (state?.mounted && state.work) render(); }); });
 
   render();
   try { window.lucide?.createIcons({ root: container }); } catch (_) { /* icônes optionnelles */ }
