@@ -6,7 +6,8 @@
  * 2. Réception sur disque (OPFS) puis en mémoire : contenus identiques, `done` après la dernière écriture, ZIP relu.
  * 3. Écriture impossible (quota) : message clair ; annulation ; dossiers temporaires supprimés, celui d'un onglet actif gardé.
  * 4. Dossier de réception choisi avant ou après, « Enregistrer sous » : sélecteurs natifs simulés (non automatisables), dossiers et écritures réels (OPFS).
- * Nécessite le réseau (PeerJS, comme dans l'outil). Échec : code 1.
+ * 5. Anti-veille : `navigator.wakeLock` et visibilité de la page simulés.
+ * Nécessite le réseau (bibliothèque PeerJS sur CDN) ; signalisation relayée dans la page. Échec : code 1.
  */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,21 @@ const check = (ok, msg) => { console.log(`${ok ? 'OK ' : 'KO '} ${msg}`); if (!o
 function pageHelpers(sendUrl, recvUrl) {
   const wait = async (fn, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { try { const v = fn(); if (v) return v; } catch { /* pas prêt */ } await new Promise((r) => setTimeout(r, 50)); } throw new Error(`délai dépassé : ${fn}`); };
   const T = window.T = { wait };
+  // Signalisation relayée ici : le serveur public PeerJS bloque l'adresse IP (429) après trop d'essais. WebRTC reste réel.
+  const peers = new Map();
+  const Relay = class {
+    constructor(url) {
+      this.id = new URL(url).searchParams.get('id'); this.readyState = 0;
+      setTimeout(() => { this.readyState = 1; peers.set(this.id, this); this.onopen?.({}); this.say({ type: 'OPEN' }); });
+    }
+    say(m) { setTimeout(() => this.onmessage?.({ data: JSON.stringify(m) })); }
+    send(data) {
+      const m = JSON.parse(data);
+      if (!m.dst) return; // HEARTBEAT
+      if (peers.has(m.dst)) peers.get(m.dst).say({ ...m, src: this.id }); else this.say({ type: 'EXPIRE', src: m.dst, dst: this.id });
+    }
+    close() { this.readyState = 3; if (peers.get(this.id) === this) peers.delete(this.id); }
+  };
   T.open = async (name, url) => {
     document.getElementById(name)?.remove();
     const el = Object.assign(document.createElement('iframe'), { id: name, src: url, width: 390, height: 844 });
@@ -29,6 +45,7 @@ function pageHelpers(sendUrl, recvUrl) {
     for (const k of ['showDirectoryPicker', 'showSaveFilePicker']) w[k] = undefined; // vraie fenêtre système : bloquerait le test
     const orig = w.URL.createObjectURL;
     w.URL.createObjectURL = (b) => { if (b.type === 'application/zip') w.zip = b; return orig(b); };
+    w.WebSocket = Relay;
     T[name] = w;
     T[`${name}$`] = (sel) => w.document.querySelector(sel);
     return true;
@@ -348,6 +365,44 @@ try {
       return { picked: T.picked.length, saved: T.B.saved.join() };
     });
     check(all.picked === 0 && all.saved === 'a.jpg,b.jpg', `« Tout enregistrer » sans fenêtre (${JSON.stringify(all)})`);
+
+    const awake = await run(async () => {
+      const out = [], tick = () => new Promise((r) => setTimeout(r, 30));
+      const setup = async (request) => {
+        await T.reset();
+        T.B.location.hash = '#';
+        await T.wait(() => !T.B$('[data-dropzone="send"]'));
+        T.held = 0; T.asked = 0; T.hidden = false;
+        Object.defineProperty(T.B.document, 'hidden', { get: () => T.hidden, configurable: true });
+        Object.defineProperty(T.B.navigator, 'wakeLock', { value: request && { request: (type) => { T.asked += 1; return request(type); } }, configurable: true });
+      };
+      const lock = () => { const l = new EventTarget(); T.held += 1; l.released = false; l.release = async () => { if (l.released) return; l.released = true; T.held -= 1; l.dispatchEvent(new Event('release')); }; T.last = l; return l; };
+      const show = async (visible) => { T.hidden = !visible; if (!visible) await T.last?.release(); T.B.document.dispatchEvent(new T.B.Event('visibilitychange')); await tick(); };
+      const open = async () => { T.B.location.hash = '#file-transfer'; await T.wait(() => T.B$('[data-dropzone="send"] input')); await tick(); };
+      const leave = async () => { T.B.location.hash = '#'; await T.wait(() => !T.B$('[data-dropzone="send"]')); await tick(); };
+      const click = async () => { T.B$('[data-status]').click(); await tick(); };
+
+      await setup(async (type) => (type === 'screen' ? lock() : null));
+      await open(); out.push(['ouvert', T.asked, T.held]);
+      await click(); out.push(['clic, déjà actif', T.asked, T.held]);
+      await show(false); out.push(['masqué', T.asked, T.held]);
+      await show(true); out.push(['retour', T.asked, T.held]);
+      await leave(); await show(true); await T.B.document.body.click(); await tick(); out.push(['quitté', T.asked, T.held]);
+
+      let refuse = true;
+      await setup(async () => { if (refuse) throw new DOMException('économie', 'NotAllowedError'); return lock(); });
+      await open(); out.push(['refusé', T.asked, T.held, T.status('B').slice(0, 7)]);
+      refuse = false; await click(); out.push(['geste', T.asked, T.held]);
+
+      let grant;
+      await setup(() => new Promise((ok) => { grant = () => ok(lock()); }));
+      await open(); await leave(); grant(); await tick(); out.push(['accordé trop tard', T.asked, T.held]);
+
+      await setup(undefined);
+      await open(); await click(); out.push(['absent', T.asked, T.held, T.status('B').slice(0, 7)]);
+      return out.map((x) => x.join(' ')).join(' | ');
+    });
+    check(awake === 'ouvert 1 1 | clic, déjà actif 1 1 | masqué 1 0 | retour 2 1 | quitté 2 0 | refusé 1 0 Envoyez | geste 2 1 | accordé trop tard 1 0 | absent 0 0 Envoyez', `anti-veille (${awake})`);
 
     const memory = await run(async () => {
       await T.reset();

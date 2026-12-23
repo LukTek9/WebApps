@@ -22,6 +22,7 @@
  *  - Longues listes : ROWS lignes affichées, les suivantes ajoutées au défilement ; à la réception, seules les lignes modifiées sont refaites.
  *  - Réception sur disque (OPFS, dossier `wat-transfer-<id>` gardé par un verrou navigator.locks) : morceaux écrits dans l'ordre par une file
  *    d'opérations, plusieurs fichiers reçus par segment (créer un fichier OPFS coûte ~50 ms sous Firefox) ; repli en mémoire si indisponible. Dossier supprimé à la réception suivante et au démontage ; restes d'onglets fermés supprimés au montage.
+ *  - Anti-veille : écran gardé allumé (navigator.wakeLock) tant que l'outil est ouvert et la page visible.
  *  - Signalisation : serveur public PeerJS (mise en relation uniquement) ; les fichiers circulent directement entre navigateurs.
  *  - Nettoyage (arrêt / unmount) : Peer détruit, connexions fermées, URL d'objets révoquées, écouteurs retirés.
  */
@@ -1018,6 +1019,19 @@ const CONTENT = `
   </dialog>
   <p class="security-tools__hint">Pair à pair chiffré (WebRTC), sans limite de taille, mise en relation via PeerJS. Internet requis.</p>`;
 
+/** Garde l'écran allumé ; le navigateur rend le verrou dès que la page est masquée. Refus ou API absente : sans effet. */
+async function keepAwake() {
+  if (!s || s.awake || document.hidden || !navigator.wakeLock) return;
+  const st = s;
+  st.awake = 'pending';
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (s !== st) { lock.release().catch(() => {}); return; }
+    lock.addEventListener('release', () => { st.awake = null; });
+    st.awake = lock.released ? null : lock;
+  } catch { st.awake = null; }
+}
+
 /* ==========================================================================
    API publique du module
    ========================================================================== */
@@ -1036,7 +1050,7 @@ export function mount(container, ctx) {
     refused: 0, saved: new Set(), lastReport: 0,
     shown: { send: 0, recv: 0 }, touched: new Set(), names: new Set(), disk: null,
     recvTotal: 0, recvGot: 0, recvStored: 0, reported: 0, recvFiles: 0, recvEnded: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
-    zone: null,
+    zone: null, awake: null,
   };
   s.zone = bindDropzone(ui, { id: 'send', multiple: true, folders: true, onFiles: addFiles });
 
@@ -1103,6 +1117,11 @@ export function mount(container, ctx) {
   ui.on('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-join]')) connect(); });
   ui.on('focusin', (e) => { if (e.target.matches('[data-link]')) e.target.select(); });
 
+  // Verrou perdu ou refusé : redemandé au retour sur la page, sinon au prochain geste.
+  keepAwake();
+  document.addEventListener('visibilitychange', keepAwake, { signal: ui.signal });
+  for (const type of ['click', 'keydown']) document.addEventListener(type, keepAwake, { signal: ui.signal, capture: true, passive: true });
+
   // Rafraîchit débit et progression côté expéditeur.
   s.statsTimer = ui.setInterval(() => { if (s?.sendState === 'sharing' && s.receivers.size) renderReceivers(); }, 1000);
 
@@ -1124,6 +1143,7 @@ export function unmount() {
   stopSharing(true);
   closeReceive(true);
   clearIncoming();
+  s.awake?.release?.().catch(() => {});
   s = null;
   ui?.destroy();
   ui = null;
