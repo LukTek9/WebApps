@@ -13,11 +13,17 @@
  *    La connexion reste ouverte après « done » pour remonter les enregistrements ; fermée à la prochaine connexion, à l'arrêt ou au démontage.
  *  - Aperçu (envoi et réception) : image, vidéo, audio, PDF, texte, dans une fenêtre modale (.file-preview).
  *  - Protocole (DataConnection `raw`) : messages texte JSON (list par lots, accept, file, end, done) + morceaux binaires (ArrayBuffer).
- *    Contrôle de flux sur `bufferedAmount` du canal (évite de saturer la mémoire de l'expéditeur).
+ *    Contrôle de flux : `bufferedAmount` du canal (mémoire de l'expéditeur) et, si le destinataire l'annonce
+ *    (`accept.flow`), au plus FLOW_WINDOW octets envoyés mais pas encore écrits chez lui (`progress.got`).
+ *    Champ ignoré par une ancienne page : les deux versions restent compatibles dans les deux sens.
+ *  - Longues listes : ROWS lignes affichées, les suivantes ajoutées au défilement ; à la réception, seules les lignes modifiées sont refaites.
+ *  - Réception sur disque (OPFS, dossier `wat-transfer-<id>` gardé par un verrou navigator.locks) : morceaux écrits dans l'ordre par une file
+ *    d'opérations, plusieurs fichiers reçus par segment (créer un fichier OPFS coûte ~50 ms sous Firefox) ; repli en mémoire si indisponible. Dossier supprimé à la réception suivante et au démontage ; restes d'onglets fermés supprimés au montage.
  *  - Signalisation : serveur public PeerJS (mise en relation uniquement) ; les fichiers circulent directement entre navigateurs.
  *  - Nettoyage (arrêt / unmount) : Peer détruit, connexions fermées, URL d'objets révoquées, écouteurs retirés.
  */
 import { bindDropzone, createDropzone, createSecurityUI, escapeHtml } from '../shared/security-tool-ui.js';
+import { ZipWriter } from '../video/editor/export/formats.js';
 
 /* ---------- Constantes ---------- */
 const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
@@ -31,7 +37,13 @@ const BUFFER_LOW = 1024 * 1024;      // reprise sous ce seuil
 const UI_MS = 250;
 const LIST_BATCH = 400;             // fichiers par message « list » (reste sous maxMessageSize)
 const TEXT_PREVIEW_MAX = 256 * 1024;
-const JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+const ROWS = 50;                    // lignes ajoutées à la fois dans les listes
+const DISK_PREFIX = 'wat-transfer-';
+const WRITE_BATCH = 1024 * 1024;    // octets regroupés par écriture disque
+const SEGMENT = 16 * 1024 * 1024;   // un segment est fermé (ses fichiers deviennent prêts) au-delà de cette taille
+const FLOW_WINDOW = 32 * 1024 * 1024; // octets envoyés en avance sur l'écriture du destinataire
+const FLOW_STEP = 8 * 1024 * 1024;  // écriture signalée au moins tous les FLOW_STEP (doit rester < FLOW_WINDOW)
+const MEMORY_MAX = 1024 ** 3;       // au-delà, réception refusée si le disque manque de place (sinon : en mémoire)
 /** Extension → type MIME imposé à l'aperçu (jamais le type annoncé par l'expéditeur pour un <iframe>). */
 const PREVIEW_MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
@@ -50,6 +62,12 @@ let s = null;
    ========================================================================== */
 const q = (sel) => ui?.query(sel);
 const icons = () => { try { window.lucide?.createIcons?.(); } catch { /* ignoré */ } };
+/** Icônes des nouvelles lignes ; sans data-lucide ensuite, sinon Lucide refait celles de toute la liste à chaque appel. */
+function rowIcons(list) {
+  if (!list.querySelector('i[data-lucide]')) return;
+  icons();
+  list.querySelectorAll('svg[data-lucide]').forEach((el) => el.removeAttribute('data-lucide'));
+}
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} o`;
@@ -76,18 +94,6 @@ function splitPath(p) {
   const segs = String(p || '').split(/[\\/]+/).filter((x) => x && x !== '.' && x !== '..').map(safeName);
   const name = segs.pop() || 'fichier';
   return { name, dir: segs.join('/') };
-}
-
-let jszipLoad = null;
-function loadJSZip() {
-  if (window.JSZip) return Promise.resolve(window.JSZip);
-  jszipLoad ??= new Promise((resolve, reject) => {
-    const sc = Object.assign(document.createElement('script'), { src: JSZIP_URL, async: true });
-    sc.onload = () => (window.JSZip ? resolve(window.JSZip) : reject(new Error('JSZip introuvable')));
-    sc.onerror = () => { jszipLoad = null; sc.remove(); reject(new Error('chargement de JSZip impossible (connexion internet ?)')); };
-    document.head.append(sc);
-  });
-  return jszipLoad;
 }
 
 /** Charge PeerJS (UMD → window.Peer) une seule fois. */
@@ -210,13 +216,13 @@ function onReceiverConnect(conn) {
     renderReceivers();
     return;
   }
-  const r = { id: conn.peer, conn, sent: 0, recv: 0, recvFiles: 0, saved: 0, nFiles: s.files.length, total: totalSize(s.files), state: 'waiting', rate: 0, lastRecv: 0, lastT: 0 };
+  const r = { id: conn.peer, conn, sent: 0, recv: 0, recvFiles: 0, saved: 0, nFiles: s.files.length, total: totalSize(s.files), state: 'waiting', rate: 0, lastRecv: 0, lastT: 0, flow: false, wake: null };
   s.receivers.set(conn.peer, r);
   const drop = () => {
     if (!s?.receivers.has(conn.peer)) return;
     if (r.state === 'waiting') s.receivers.delete(conn.peer); // parti sans rien recevoir : place rendue
     else if (r.state !== 'done') r.state = 'closed';
-    r.closed = true;
+    r.closed = true; r.wake?.();
     renderReceivers();
   };
   conn.on('open', () => {
@@ -230,8 +236,8 @@ function onReceiverConnect(conn) {
   conn.on('data', (d) => {
     if (typeof d !== 'string') return;
     const m = parseJson(d);
-    if (m?.t === 'accept' && r.state === 'waiting') sendAll(r);
-    else if (m?.t === 'progress') { r.recv = Math.min(r.total, Math.max(r.recv, Number(m.got) || 0)); r.recvFiles = Math.min(r.nFiles, Number(m.files) || 0); renderReceivers(); }
+    if (m?.t === 'accept' && r.state === 'waiting') { r.flow = Boolean(m.flow); sendAll(r); }
+    else if (m?.t === 'progress') { r.recv = Math.min(r.total, Math.max(r.recv, Number(m.got) || 0)); r.recvFiles = Math.min(r.nFiles, Number(m.files) || 0); r.wake?.(); renderReceivers(); }
     else if (m?.t === 'saved') { r.saved = Math.min(r.nFiles, Number(m.n) || 0); renderReceivers(); }
     else if (m?.t === 'done') { r.state = 'done'; r.recv = r.total; r.recvFiles = r.nFiles; renderReceivers(); }
   });
@@ -253,6 +259,7 @@ async function sendAll(r) {
       for (let off = 0; off < f.size; off += chunk) {
         if (s !== st || r.closed || dc?.readyState !== 'open') throw new Error('canal fermé');
         await drain(dc);
+        while (r.flow && !r.closed && r.sent - r.recv > FLOW_WINDOW) await new Promise((resolve) => { r.wake = resolve; });
         const buf = await f.slice(off, off + chunk).arrayBuffer();
         if (s !== st || r.closed || dc.readyState !== 'open') throw new Error('canal fermé');
         r.conn.send(buf);
@@ -269,7 +276,7 @@ async function sendAll(r) {
 
 function stopSharing(silent) {
   if (!s) return;
-  for (const r of s.receivers.values()) { r.closed = true; try { r.conn.close(); } catch { /* ignoré */ } }
+  for (const r of s.receivers.values()) { r.closed = true; r.wake?.(); try { r.conn.close(); } catch { /* ignoré */ } }
   s.receivers.clear();
   try { s.peer?.destroy(); } catch { /* ignoré */ }
   s.peer = null; s.code = ''; s.link = ''; s.refused = 0;
@@ -297,7 +304,13 @@ async function connect() {
     const peer = await openPeer(Peer, undefined);
     if (!s) { peer.destroy(); return; }
     s.rpeer = peer;
-    const fail = (msg) => { if (s?.rpeer !== peer) return; closeReceive(); ui.setStatus(msg, 'error'); };
+    const fail = async (msg) => {
+      if (s?.rpeer !== peer) return;
+      if (s.disk) { onDisk(closeSegment); await s.disk.queue; } // garde tout ce qui est déjà arrivé en entier
+      if (s?.rpeer !== peer) return;
+      if (s.recvState === 'done') { closeReceive(true); return; }
+      closeReceive(); ui.setStatus(msg, 'error');
+    };
     const timer = setTimeout(() => { if (s?.recvState === 'connecting') fail('Aucune réponse de l\'expéditeur. Vérifiez le code.'); }, CONNECT_TIMEOUT_MS);
     peer.on('error', (e) => { clearTimeout(timer); if (s?.rpeer === peer && s.recvState !== 'done') fail(peerErrorMessage(e, 'recv')); });
     const conn = peer.connect(ID_PREFIX + code, { reliable: true, serialization: 'raw' });
@@ -306,7 +319,6 @@ async function connect() {
     conn.on('data', (d) => { if (s?.rpeer === peer) onIncoming(d); });
     conn.on('close', () => {
       if (s?.rpeer !== peer) return;
-      if (s.recvState === 'done') { closeReceive(true); return; }
       fail(s.recvState === 'receiving' ? 'Transfert interrompu : l\'expéditeur a fermé le partage.' : 'Le partage est terminé.');
     });
   } catch (e) {
@@ -327,10 +339,11 @@ function onIncoming(d) {
     }
     if (m.t === 'list' && s.recvState === 'connecting') {
       for (const f of (Array.isArray(m.files) ? m.files : [])) {
-        s.pending.push({ ...splitPath(f?.name), size: Math.max(0, Number(f?.size) || 0), type: String(f?.type || ''), parts: [], got: 0, url: '', blob: null });
+        const { name, dir } = splitPath(f?.name);
+        s.pending.push({ i: s.pending.length, name: uniqueName(name, dir), dir, size: Math.max(0, Number(f?.size) || 0), type: String(f?.type || ''), parts: [], held: 0, got: 0, ended: false, at: 0, stored: 0, url: '', blob: null });
       }
       if (m.more) return;
-      s.incoming = s.pending; s.pending = [];
+      s.incoming = s.pending; s.pending = []; s.names.clear();
       s.recvTotal = totalSize(s.incoming);
       s.recvState = 'offered';
       renderIncoming(); updateControls();
@@ -339,64 +352,203 @@ function onIncoming(d) {
       s.cur = s.incoming[Number(m.i)] || null;
     } else if (m.t === 'end' && s.recvState === 'receiving') {
       const f = s.incoming[Number(m.i)];
-      if (f && !f.url) {
-        const blob = new Blob(f.parts, { type: f.type || 'application/octet-stream' });
-        f.parts = [];
-        f.blob = blob;
-        f.url = URL.createObjectURL(blob);
-        f.ok = blob.size === f.size;
-      }
       s.cur = null;
-      reportProgress(true);
-      if (s.incoming.every((x) => x.url)) finishReceive();
-      else scheduleRender();
+      if (f && !f.ended) endFile(f);
     }
     return;
   }
-  if (s.recvState !== 'receiving' || !s.cur) return;
-  const add = (buf) => { if (!s?.cur) return; s.cur.parts.push(buf); s.cur.got += buf.byteLength; s.recvGot += buf.byteLength; scheduleRender(); reportProgress(); };
-  if (d instanceof ArrayBuffer) add(d);
-  else if (ArrayBuffer.isView(d)) add(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
-  else if (d instanceof Blob) { s.cur.parts.push(d); s.cur.got += d.size; s.recvGot += d.size; scheduleRender(); reportProgress(); }
+  const f = s.cur;
+  if (s.recvState !== 'receiving' || !f || f.ended || !(d instanceof ArrayBuffer)) return;
+  f.parts.push(d); f.held += d.byteLength; f.got += d.byteLength; s.recvGot += d.byteLength;
+  touchRow(f);
+  if (!s.disk) { s.recvStored += d.byteLength; reportProgress(); }
+  else if (f.held >= WRITE_BATCH) flushFile(f);
 }
 
-/** Remonte à l'expéditeur ce qui est réellement reçu (au plus ~2 fois par seconde, sauf `force`). */
-function reportProgress(force) {
+/** « photo.jpg » déjà proposé dans ce dossier → « photo (2).jpg » (sinon un fichier écraserait l'autre à l'enregistrement). */
+function uniqueName(name, dir) {
+  const [, base, ext] = name.match(/^([^]+?)(\.[^.]*)?$/);
+  let out = name;
+  for (let n = 2; s.names.has(`${dir}/${out}`.toLowerCase()); n++) out = `${base} (${n})${ext || ''}`;
+  s.names.add(`${dir}/${out}`.toLowerCase());
+  return out;
+}
+
+/** Fichier entièrement reçu : prêt tout de suite en mémoire, ou une fois écrit et fermé sur le disque. */
+function endFile(f) {
+  f.ended = true;
+  s.recvEnded += 1;
+  const last = s.recvEnded === s.incoming.length;
+  if (!s.disk) { readyFile(f, new Blob(f.parts)); return; }
+  if (f.held) flushFile(f);
+  if (!f.got) readyFile(f, new Blob());
+  onDisk(async (disk) => {
+    if (f.got) disk.seg.files.push(f);
+    if (last || disk.seg?.size >= SEGMENT) await closeSegment(disk);
+  });
+}
+
+function readyFile(f, data) {
+  f.parts = [];
+  f.blob = new Blob([data], { type: f.type || 'application/octet-stream' });
+  f.url = URL.createObjectURL(f.blob);
+  f.ok = f.blob.size === f.size;
+  s.recvFiles += 1;
+  touchRow(f);
+  reportProgress();
+  if (s.recvFiles === s.incoming.length) finishReceive();
+}
+
+/** Remonte à l'expéditeur ce qui est réellement reçu et écrit (~2 fois par seconde, et au moins tous les FLOW_STEP). */
+function reportProgress() {
   const t = performance.now();
-  if (!force && t - s.lastReport < 500) return;
-  s.lastReport = t;
-  sendJson(s.rconn, { t: 'progress', got: s.recvGot, files: s.incoming.filter((f) => f.url).length });
+  if (t - s.lastReport < 500 && s.recvStored - s.reported < FLOW_STEP) return;
+  s.lastReport = t; s.reported = s.recvStored;
+  sendJson(s.rconn, { t: 'progress', got: s.recvStored, files: s.recvFiles });
+}
+
+/* ---------- Stockage temporaire sur disque (OPFS) ---------- */
+
+/** Dossier temporaire de cette réception, verrouillé tant que l'onglet vit ; null si le navigateur ne le permet pas. */
+async function openDisk() {
+  if (!window.FileSystemFileHandle?.prototype.createWritable || !navigator.locks) return null;
+  const disk = { name: DISK_PREFIX + crypto.randomUUID(), root: null, dir: null, unlock: null, queue: Promise.resolve(), closed: false, seg: null, segs: 0 };
+  try {
+    disk.root = await navigator.storage.getDirectory(); // refusé en navigation privée (Firefox)
+    await new Promise((resolve, reject) => {
+      navigator.locks.request(disk.name, () => new Promise((unlock) => { disk.unlock = unlock; resolve(); })).catch(reject);
+    });
+    disk.dir = await disk.root.getDirectoryHandle(disk.name, { create: true });
+    return disk;
+  } catch { disk.unlock?.(); return null; }
+}
+
+/** Enchaîne une opération disque ; la première erreur arrête la réception (fichiers déjà complets conservés). */
+function onDisk(op) {
+  const { disk } = s;
+  disk.queue = disk.queue.then(() => (disk.closed ? undefined : op(disk))).catch((e) => {
+    if (disk.closed) return;
+    closeReceive();
+    ui.setStatus(e?.name === 'QuotaExceededError'
+      ? 'Espace de stockage plein : réception arrêtée. Libérez de la place puis relancez le transfert.'
+      : `Écriture sur l'appareil impossible : réception arrêtée (${e?.message || e}).`, 'error');
+  });
+}
+
+/** Écrit à la suite les morceaux en attente du fichier. */
+function flushFile(f) {
+  const { parts, held } = f;
+  f.parts = []; f.held = 0;
+  onDisk(async (disk) => {
+    if (!disk.seg) {
+      const handle = await disk.dir.getFileHandle(String(disk.segs++), { create: true });
+      disk.seg = { handle, writer: await handle.createWritable(), size: 0, files: [] };
+    }
+    if (!f.stored) f.at = disk.seg.size;
+    const data = new Uint8Array(held);
+    let at = 0;
+    for (const p of parts) { data.set(new Uint8Array(p), at); at += p.byteLength; }
+    await disk.seg.writer.write(data);
+    disk.seg.size += held; f.stored += held;
+    if (disk.closed) return;
+    s.recvStored += held;
+    reportProgress();
+  });
+}
+
+/** Ferme le segment en cours : ses fichiers complets deviennent prêts. */
+async function closeSegment(disk) {
+  const { seg } = disk;
+  if (!seg) return;
+  disk.seg = null;
+  await seg.writer.close();
+  const file = await seg.handle.getFile();
+  if (disk.closed) return;
+  for (const f of seg.files) readyFile(f, file.slice(f.at, f.at + f.got));
+}
+
+/** Arrête les écritures ; les fichiers déjà complets restent lisibles. */
+function stopDisk() {
+  const { disk } = s;
+  if (!disk || disk.closed) return;
+  disk.closed = true;
+  disk.queue = disk.queue.then(() => disk.seg?.writer.abort()).catch(() => {});
+}
+
+/** Supprime le dossier temporaire. */
+function dropDisk() {
+  if (!s.disk) return;
+  stopDisk();
+  const { disk } = s;
+  s.disk = null;
+  // shortcut: fin d'un téléchargement invisible pour la page, délai estimé (20 Mo/s + 30 s) ; à revoir si le navigateur l'expose un jour.
+  setTimeout(async () => {
+    await disk.queue;
+    try { await disk.root.removeEntry(disk.name, { recursive: true }); } catch { /* repris par sweepDisks */ }
+    disk.unlock();
+  }, s.savingUntil ? Math.max(0, s.savingUntil - Date.now()) + 30000 : 0);
+}
+
+/** Supprime les dossiers laissés par des onglets fermés (verrou libre) ; ceux des onglets actifs sont intacts. */
+async function sweepDisks() {
+  try {
+    const root = await navigator.storage.getDirectory();
+    const names = [];
+    for await (const name of root.keys()) if (name.startsWith(DISK_PREFIX)) names.push(name);
+    for (const name of names) {
+      await navigator.locks.request(name, { ifAvailable: true }, (lock) => lock && root.removeEntry(name, { recursive: true })).catch(() => {});
+    }
+  } catch { /* OPFS indisponible */ }
 }
 
 /** Remonte le nombre de fichiers enregistrés par le destinataire. */
 function markSaved(files) {
   if (!s) return;
   files.forEach((f) => s.saved.add(f));
+  s.savingUntil = Math.max(Date.now(), s.savingUntil) + totalSize(files) / 20000;
   sendJson(s.rconn, { t: 'saved', n: s.saved.size });
 }
 
-function accept() {
+async function accept() {
   if (!s || s.recvState !== 'offered' || !s.rconn) return;
+  const conn = s.rconn;
   s.recvState = 'receiving';
-  s.recvGot = 0; s.lastGot = 0; s.lastT = performance.now(); s.rate = 0; s.lastReport = 0;
+  s.recvGot = 0; s.recvStored = 0; s.reported = 0; s.recvFiles = 0; s.recvEnded = 0; s.lastGot = 0; s.lastT = performance.now(); s.rate = 0; s.lastReport = 0;
   s.saved.clear();
-  sendJson(s.rconn, { t: 'accept' });
-  updateControls(); renderIncoming();
+  updateControls();
+  let disk = await openDisk();
+  let free = Infinity;
+  if (disk) try { const e = await navigator.storage.estimate(); free = e.quota - e.usage; } catch { /* inconnu */ }
+  const stale = s?.rconn !== conn || s.recvState !== 'receiving';
+  if (disk && (stale || free < s.recvTotal)) {
+    disk.root.removeEntry(disk.name, { recursive: true }).catch(() => {}).then(disk.unlock);
+    disk = null;
+  }
+  if (stale) return;
+  if (free < s.recvTotal && s.recvTotal > MEMORY_MAX) {
+    s.recvState = 'offered'; updateControls();
+    ui.setStatus(`Espace insuffisant : ${formatBytes(s.recvTotal)} à recevoir, ${formatBytes(Math.max(0, free))} disponibles pour ce site. Libérez de la place ou recevez en plusieurs fois.`, 'error');
+    return;
+  }
+  s.disk = disk;
+  sendJson(conn, { t: 'accept', flow: true });
+  renderIncoming();
   ui.setStatus('Réception en cours… Gardez cet onglet ouvert.');
 }
 
 function finishReceive() {
   s.recvState = 'done';
   sendJson(s.rconn, { t: 'done' });
-  renderIncoming(); updateControls();
+  updateRows(); updateControls();
   // Connexion gardée ouverte : l'expéditeur y reçoit les enregistrements (`saved`).
   const bad = s.incoming.filter((f) => !f.ok).length;
   ui.setStatus(bad ? `${bad} fichier(s) incomplet(s) : relancez le transfert.` : `Transfert terminé : ${s.incoming.length} fichier(s) à enregistrer.`, bad ? 'error' : 'success');
 }
 
-function scheduleRender() {
-  if (s.renderTimer) return;
-  s.renderTimer = setTimeout(() => { if (!s) return; s.renderTimer = 0; renderIncoming(); }, UI_MS);
+/** Ligne à rafraîchir (au plus toutes les UI_MS). */
+function touchRow(f) {
+  s.touched.add(f);
+  s.renderTimer ||= setTimeout(updateRows, UI_MS);
 }
 
 function saveFile(i) {
@@ -455,12 +607,12 @@ async function saveToFolder(files) {
 async function saveZip(files) {
   const st = s;
   ui.setStatus('Création de l\'archive ZIP…');
-  const JSZip = await loadJSZip();
-  if (s !== st) return;
-  const zip = new JSZip();
-  files.forEach((f) => zip.file(f.dir ? `${f.dir}/${f.name}` : f.name, f.blob, { binary: true }));
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  if (s !== st) return;
+  const zip = new ZipWriter();
+  for (const f of files) {
+    await zip.add(f.dir ? `${f.dir}/${f.name}` : f.name, f.blob);
+    if (s !== st) return;
+  }
+  const blob = zip.finish();
   const tops = new Set(files.map((f) => f.dir.split('/')[0]));
   const top = tops.size === 1 ? [...tops][0] : '';
   ui.download(blob, `${top || 'transfert'}.zip`, 'application/zip');
@@ -526,13 +678,14 @@ async function openPreview(blob, name, meta) {
   body.replaceChildren(el);
 }
 
-function previewButton(where, i, name) {
-  return `<button class="btn-secondary" type="button" data-preview="${where}:${i}" title="Aperçu" aria-label="Aperçu de ${escapeHtml(name)}"><i data-lucide="eye"></i></button>`;
+function previewButton(where, name) {
+  return `<button class="btn-secondary" type="button" data-preview="${where}" title="Aperçu" aria-label="Aperçu de ${escapeHtml(name)}"><i data-lucide="eye"></i></button>`;
 }
 
 function closeReceive(keepFiles) {
   if (!s) return;
-  clearTimeout(s.renderTimer); s.renderTimer = 0;
+  clearTimeout(s.renderTimer); s.renderTimer = 0; s.touched.clear();
+  stopDisk();
   try { s.rconn?.close(); } catch { /* ignoré */ }
   try { s.rpeer?.destroy(); } catch { /* ignoré */ }
   s.rconn = null; s.rpeer = null; s.cur = null;
@@ -542,13 +695,15 @@ function closeReceive(keepFiles) {
     s.incoming.forEach((f) => { f.parts = []; });
   }
   s.recvState = s.incoming.length ? 'done' : 'idle';
-  renderIncoming(); updateControls();
+  if (keepFiles) renderIncomingSummary(); else renderIncoming();
+  updateControls();
 }
 
 function clearIncoming() {
   if (!s) return;
   s.incoming.forEach((f) => { if (f.url) URL.revokeObjectURL(f.url); f.parts = []; f.blob = null; });
-  s.incoming = []; s.pending = []; s.saved.clear();
+  dropDisk();
+  s.incoming = []; s.pending = []; s.names.clear(); s.saved.clear();
   s.recvTotal = 0; s.recvGot = 0;
   renderIncoming();
 }
@@ -560,20 +715,53 @@ function progress(pct) {
   return `<div class="fcmp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><div style="width:${pct.toFixed(1)}%"></div></div>`;
 }
 
+function sendRow(f) {
+  const { name, dir } = splitPath(pathOf(f));
+  return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(name)}</strong><span>${dir ? `${escapeHtml(dir)} · ` : ''}${formatBytes(f.size)}</span></div><div class="ftx-file__actions">${previewButton('send', name)}<button class="btn-secondary" type="button" data-remove title="Retirer" aria-label="Retirer ${escapeHtml(name)}"><i data-lucide="x"></i></button></div></article>`;
+}
+
+function recvRow(f) {
+  const pct = f.size ? Math.min(100, (f.got / f.size) * 100) : (f.url ? 100 : 0);
+  const state = f.url ? (f.ok ? 'Prêt' : 'Incomplet') : s.recvState === 'receiving' ? `${Math.floor(pct)} %` : 'En attente';
+  const btn = f.url ? `<div class="ftx-file__actions">${previewButton('recv', f.name)}<button class="btn-secondary" type="button" data-save><i data-lucide="download"></i> Enregistrer</button></div>` : '';
+  return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${f.dir ? `${escapeHtml(f.dir)} · ` : ''}${formatBytes(f.size)} · ${state}</span></div>${btn}${s.recvState === 'receiving' || f.url ? progress(f.url ? 100 : pct) : ''}</article>`;
+}
+
+/** Complète la liste (`send` ou `recv`) jusqu'à `count` lignes ; la ligne n de la liste est toujours le fichier n. */
+function showRows(where, count) {
+  const list = q(`[data-${where}-files]`);
+  const [files, row] = where === 'send' ? [s.files, sendRow] : [s.incoming, recvRow];
+  const from = s.shown[where];
+  if (from >= Math.min(count, files.length)) return;
+  if (!from) list.replaceChildren();
+  list.insertAdjacentHTML('beforeend', files.slice(from, count).map(row).join(''));
+  s.shown[where] = Math.min(count, files.length);
+  rowIcons(list);
+}
+
+/** Position dans la liste de la ligne qui contient `el`. */
+function rowIndex(el) {
+  const row = el.closest('.ftx-file');
+  return [...row.parentElement.children].indexOf(row);
+}
+
+function removeFile(btn) {
+  const i = rowIndex(btn);
+  s.files.splice(i, 1);
+  btn.closest('.ftx-file').remove();
+  s.shown.send -= 1;
+  renderSendFiles(); updateControls();
+}
+
+/** Affiche les fichiers ajoutés à la suite des lignes déjà présentes. */
 function renderSendFiles() {
-  const list = q('[data-send-files]');
-  if (!list) return;
-  const locked = s.sendState !== 'idle';
-  list.innerHTML = s.files.length
-    ? s.files.map((f, i) => {
-      const { name, dir } = splitPath(pathOf(f));
-      const remove = locked ? '' : `<button class="btn-secondary" type="button" data-remove="${i}" title="Retirer" aria-label="Retirer ${escapeHtml(name)}"><i data-lucide="x"></i></button>`;
-      return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(name)}</strong><span>${dir ? `${escapeHtml(dir)} · ` : ''}${formatBytes(f.size)}</span></div><div class="ftx-file__actions">${previewButton('send', i, name)}${remove}</div></article>`;
-    }).join('')
-    : '<p class="security-tools__hint">Aucun fichier sélectionné.</p>';
+  if (s.files.length) showRows('send', Math.max(ROWS, s.shown.send));
+  else {
+    s.shown.send = 0;
+    q('[data-send-files]').innerHTML = '<p class="security-tools__hint">Aucun fichier sélectionné.</p>';
+  }
   const folders = new Set(s.files.map((f) => splitPath(pathOf(f)).dir.split('/')[0]).filter(Boolean)).size;
   q('[data-send-summary]').textContent = s.files.length ? `${s.files.length} fichier(s)${folders ? ` dans ${folders} dossier(s)` : ''} · ${formatBytes(totalSize(s.files))}` : '';
-  icons();
 }
 
 /** Ligne d'état d'un destinataire : réception réelle (rapportée par lui) puis enregistrement. */
@@ -610,17 +798,31 @@ function renderReceivers() {
   }
 }
 
+/** Refait la liste (mêmes lignes visibles, même défilement) : nouvelle liste ou changement d'état. */
 function renderIncoming() {
   const list = q('[data-recv-files]');
-  if (!list) return;
+  const top = list.scrollTop, count = Math.max(ROWS, s.shown.recv);
+  list.replaceChildren();
+  s.shown.recv = 0;
+  showRows('recv', count);
+  list.scrollTop = top;
+  renderIncomingSummary();
+}
+
+/** Pendant la réception : refait seulement les lignes affichées qui ont changé. */
+function updateRows() {
+  if (!s) return;
+  clearTimeout(s.renderTimer); s.renderTimer = 0;
+  const list = q('[data-recv-files]');
+  for (const f of s.touched) if (f.i < s.shown.recv) list.children[f.i].outerHTML = recvRow(f);
+  s.touched.clear();
+  rowIcons(list);
+  renderIncomingSummary();
+}
+
+function renderIncomingSummary() {
   const now = performance.now();
   if (s.recvState === 'receiving' && now - s.lastT >= 900) { s.rate = ((s.recvGot - s.lastGot) * 1000) / (now - s.lastT); s.lastGot = s.recvGot; s.lastT = now; }
-  list.innerHTML = s.incoming.map((f, i) => {
-    const pct = f.size ? (f.got / f.size) * 100 : (f.url ? 100 : 0);
-    const state = f.url ? (f.ok ? 'Prêt' : 'Incomplet') : s.recvState === 'receiving' ? `${Math.floor(pct)} %` : 'En attente';
-    const btn = f.url ? `<div class="ftx-file__actions">${previewButton('recv', i, f.name)}<button class="btn-secondary" type="button" data-save="${i}"><i data-lucide="download"></i> Enregistrer</button></div>` : '';
-    return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${f.dir ? `${escapeHtml(f.dir)} · ` : ''}${formatBytes(f.size)} · ${state}</span></div>${btn}${s.recvState === 'receiving' || f.url ? progress(f.url ? 100 : pct) : ''}</article>`;
-  }).join('');
   const sum = q('[data-recv-summary]');
   if (s.incoming.length) {
     const pct = s.recvTotal ? Math.min(100, (s.recvGot / s.recvTotal) * 100) : 100;
@@ -628,7 +830,6 @@ function renderIncoming() {
       ? `${formatBytes(s.recvGot)} / ${formatBytes(s.recvTotal)} · ${Math.floor(pct)} % · ${formatRate(s.rate)}`
       : `${s.incoming.length} fichier(s) · ${formatBytes(s.recvTotal)}`;
   } else sum.textContent = '';
-  icons();
 }
 
 function updateControls() {
@@ -644,7 +845,7 @@ function updateControls() {
   start.title = !s.ready ? s.unsupportedMsg : ss !== 'idle' ? 'Partage déjà en cours.' : !s.files.length ? 'Ajoutez au moins un fichier.' : '';
   q('[data-action="stop"]').disabled = ss === 'idle';
   q('[data-action="clear"]').disabled = ss !== 'idle' || !s.files.length;
-  renderSendFiles();
+  q('[data-send-files]').classList.toggle('is-locked', ss !== 'idle');
 
   const join = q('[data-join]');
   join.disabled = !s.ready || (rs !== 'idle' && rs !== 'done');
@@ -744,10 +945,18 @@ export function mount(container, ctx) {
     recvState: 'idle', rpeer: null, rconn: null, incoming: [], pending: [], cur: null,
     previewUrl: '', previewToken: 0,
     refused: 0, saved: new Set(), lastReport: 0,
-    recvTotal: 0, recvGot: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
+    shown: { send: 0, recv: 0 }, touched: new Set(), names: new Set(), disk: null, savingUntil: 0,
+    recvTotal: 0, recvGot: 0, recvStored: 0, reported: 0, recvFiles: 0, recvEnded: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
     zone: null,
   };
   s.zone = bindDropzone(ui, { id: 'send', multiple: true, folders: true, onFiles: addFiles });
+
+  for (const where of ['send', 'recv']) {
+    const list = q(`[data-${where}-files]`);
+    list.addEventListener('scroll', () => {
+      if (list.scrollTop + list.clientHeight > list.scrollHeight - 600) showRows(where, s.shown[where] + ROWS);
+    }, { signal: ui.signal, passive: true });
+  }
 
   const dlg = q('[data-preview-dialog]');
   // Événement « close » asynchrone : ne vide rien si un autre aperçu a été rouvert entre-temps.
@@ -757,32 +966,32 @@ export function mount(container, ctx) {
   ui.on('click', async (e) => {
     const pv = e.target.closest('[data-preview]');
     if (pv) {
-      const [where, idx] = pv.dataset.preview.split(':');
-      if (where === 'send') {
-        const f = s.files[Number(idx)];
+      const idx = rowIndex(pv);
+      if (pv.dataset.preview === 'send') {
+        const f = s.files[idx];
         const { name, dir } = splitPath(pathOf(f || {}));
         if (f) openPreview(f, name, `${dir ? `${dir} · ` : ''}${formatBytes(f.size)}`);
       } else {
-        const f = s.incoming[Number(idx)];
+        const f = s.incoming[idx];
         if (f?.blob) openPreview(f.blob, f.name, `${f.dir ? `${f.dir} · ` : ''}${formatBytes(f.size)}`);
       }
       return;
     }
     const rm = e.target.closest('[data-remove]');
-    if (rm && s.sendState === 'idle') { s.files.splice(Number(rm.dataset.remove), 1); updateControls(); return; }
+    if (rm && s.sendState === 'idle') { removeFile(rm); return; }
     const sv = e.target.closest('[data-save]');
-    if (sv) { saveFile(Number(sv.dataset.save)); return; }
+    if (sv) { saveFile(rowIndex(sv)); return; }
     switch (e.target.closest('[data-action]')?.dataset.action) {
       case 'start': startSharing(); break;
       case 'stop': stopSharing(); break;
-      case 'clear': s.files = []; updateControls(); ui.setStatus('Liste vidée.'); break;
+      case 'clear': s.files = []; renderSendFiles(); updateControls(); ui.setStatus('Liste vidée.'); break;
       case 'copy-code': await ui.copy(s.code, 'Code copié.'); break;
       case 'copy-link': await ui.copy(s.link, 'Lien copié.'); break;
       case 'connect': connect(); break;
       case 'accept': accept(); break;
       case 'save-all': saveAll(); break;
-      case 'save-folder': saveToFolder(s.incoming.filter((f) => f.blob)).catch((err) => ui.setStatus(`Enregistrement impossible : ${err?.message || err}.`, 'error')); break;
-      case 'zip': saveZip(s.incoming.filter((f) => f.blob)).catch((err) => ui.setStatus(`Archive impossible : ${err?.message || err}.`, 'error')); break;
+      case 'save-folder': saveToFolder(s.incoming.filter((f) => f.blob)).catch((err) => ui?.setStatus(`Enregistrement impossible : ${err?.message || err}.`, 'error')); break;
+      case 'zip': saveZip(s.incoming.filter((f) => f.blob)).catch((err) => ui?.setStatus(`Archive impossible : ${err?.message || err}.`, 'error')); break;
       case 'pick-folder': q('[data-folder-input]').click(); break;
       case 'close-preview': q('[data-preview-dialog]').close(); break;
       case 'cancel': closeReceive(); ui.setStatus('Réception annulée.'); break;
@@ -809,8 +1018,10 @@ export function mount(container, ctx) {
 
   const joinCode = cleanCode(new URLSearchParams(location.search).get('transfer'));
   if (joinCode) q('[data-join]').value = joinCode;
+  renderSendFiles();
   updateControls();
   icons();
+  sweepDisks();
   if (!s.ready) ui.setStatus(unsupportedMsg, 'error');
   else if (joinCode) ui.setStatus('Code détecté dans le lien : cliquez sur « Se connecter ».');
   else ui.setStatus('Envoyez des fichiers à gauche, ou saisissez un code à droite pour en recevoir.');

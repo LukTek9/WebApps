@@ -60,5 +60,5 @@
 .ftx .ftx-row > .ftx-code-input { flex: 0 1 12ch; min-width: 9ch; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: var(--font-size-xl); letter-spacing: 0.2em; text-transform: uppercase; }
 .ftx-file > div strong { overflow-wrap: anywhere; }
 .ftx-file .fcmp-progress { grid-column: 1 / -1; }
-.ftx .data-tools__parts:empty { display: none; }
+.ftx .data-tools__parts:empty, .ftx .is-locked [data-remove] { display: none; }
 .ftx-file__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }

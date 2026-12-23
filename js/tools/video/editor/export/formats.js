@@ -100,34 +100,58 @@ export class GifWriter {
 
 /* ---------- ZIP (« stocké » par défaut : images déjà compressées ; deflate sur demande) ---------- */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-const crc32 = (u8) => { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const crcStep = (c, u8) => { for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return c; };
+const MAX32 = 0xffffffff;
 
+/** Les entrées restent des Blob (jamais lues en entier en mémoire) ; ZIP64 au-delà de 4 Go ou 65 535 fichiers. */
 export class ZipWriter {
-  constructor() { this.parts = []; this.central = []; this.offset = 0; }
+  constructor() {
+    this.parts = []; this.central = []; this.offset = 0; this.count = 0;
+    const d = new Date();
+    this.time = ((d.getDate() | ((d.getMonth() + 1) << 5) | ((d.getFullYear() - 1980) << 9)) << 16 | (d.getSeconds() >> 1) | (d.getMinutes() << 5) | (d.getHours() << 11)) >>> 0;
+  }
   async add(name, blob, deflate = false) {
-    const raw = new Uint8Array(await blob.arrayBuffer());
-    const data = deflate ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()) : raw;
-    const nameBytes = new TextEncoder().encode(name);
-    const crc = crc32(raw), method = deflate ? 8 : 0;
+    let crc = MAX32;
+    const reader = blob.stream().getReader();
+    for (let r = await reader.read(); !r.done; r = await reader.read()) crc = crcStep(crc, r.value);
+    crc = (crc ^ MAX32) >>> 0;
+    const data = deflate ? await new Response(blob.stream().pipeThrough(new CompressionStream('deflate-raw'))).blob() : blob;
+    const nameBytes = new TextEncoder().encode(name), method = deflate ? 8 : 0;
+    const bigSize = data.size >= MAX32 || blob.size >= MAX32, bigOffset = this.offset >= MAX32;
+    const version = bigSize || bigOffset ? 45 : 20;
+    const extra = (values) => {
+      if (!values.length) return new Uint8Array(0);
+      const x = new DataView(new ArrayBuffer(4 + values.length * 8));
+      x.setUint16(0, 1, true); x.setUint16(2, values.length * 8, true);
+      values.forEach((v, i) => x.setBigUint64(4 + i * 8, BigInt(v), true));
+      return new Uint8Array(x.buffer);
+    };
+    const sizes = bigSize ? [blob.size, data.size] : [];
+    const headExtra = extra(sizes), cdExtra = extra(bigOffset ? [...sizes, this.offset] : sizes);
     const head = new DataView(new ArrayBuffer(30));
-    head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true); head.setUint16(6, 0x800, true); head.setUint16(8, method, true);
-    head.setUint32(14, crc, true); head.setUint32(18, data.length, true); head.setUint32(22, raw.length, true);
-    head.setUint16(26, nameBytes.length, true);
+    head.setUint32(0, 0x04034b50, true); head.setUint16(4, version, true); head.setUint16(6, 0x800, true); head.setUint16(8, method, true); head.setUint32(10, this.time, true);
+    head.setUint32(14, crc, true); head.setUint32(18, bigSize ? MAX32 : data.size, true); head.setUint32(22, bigSize ? MAX32 : blob.size, true);
+    head.setUint16(26, nameBytes.length, true); head.setUint16(28, headExtra.length, true);
     const cd = new DataView(new ArrayBuffer(46));
-    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x800, true); cd.setUint16(10, method, true);
-    cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, raw.length, true);
-    cd.setUint16(28, nameBytes.length, true); cd.setUint32(42, this.offset, true);
-    this.parts.push(new Uint8Array(head.buffer), nameBytes, data);
-    this.central.push(new Uint8Array(cd.buffer), nameBytes);
-    this.offset += 30 + nameBytes.length + data.length;
-    this.count = (this.count || 0) + 1;
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, version, true); cd.setUint16(6, version, true); cd.setUint16(8, 0x800, true); cd.setUint16(10, method, true); cd.setUint32(12, this.time, true);
+    cd.setUint32(16, crc, true); cd.setUint32(20, bigSize ? MAX32 : data.size, true); cd.setUint32(24, bigSize ? MAX32 : blob.size, true);
+    cd.setUint16(28, nameBytes.length, true); cd.setUint16(30, cdExtra.length, true); cd.setUint32(42, bigOffset ? MAX32 : this.offset, true);
+    this.parts.push(new Uint8Array(head.buffer), nameBytes, headExtra, data);
+    this.central.push(new Uint8Array(cd.buffer), nameBytes, cdExtra);
+    this.offset += 30 + nameBytes.length + headExtra.length + data.size;
+    this.count += 1;
   }
   finish() {
     const size = this.central.reduce((n, p) => n + p.length, 0);
-    const end = new DataView(new ArrayBuffer(22));
-    end.setUint32(0, 0x06054b50, true); end.setUint16(8, this.count, true); end.setUint16(10, this.count, true);
-    end.setUint32(12, size, true); end.setUint32(16, this.offset, true);
-    return new Blob([...this.parts, ...this.central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+    const end = new DataView(new ArrayBuffer(98)); // fin ZIP64 (56) + localisateur (20) + fin classique (22)
+    end.setUint32(0, 0x06064b50, true); end.setBigUint64(4, 44n, true); end.setUint16(12, 45, true); end.setUint16(14, 45, true);
+    end.setBigUint64(24, BigInt(this.count), true); end.setBigUint64(32, BigInt(this.count), true);
+    end.setBigUint64(40, BigInt(size), true); end.setBigUint64(48, BigInt(this.offset), true);
+    end.setUint32(56, 0x07064b50, true); end.setBigUint64(64, BigInt(this.offset + size), true); end.setUint32(72, 1, true);
+    const count = Math.min(this.count, 0xffff);
+    end.setUint32(76, 0x06054b50, true); end.setUint16(84, count, true); end.setUint16(86, count, true);
+    end.setUint32(88, Math.min(size, MAX32), true); end.setUint32(92, Math.min(this.offset, MAX32), true);
+    const zip64 = this.count >= 0xffff || size >= MAX32 || this.offset >= MAX32;
+    return new Blob([...this.parts, ...this.central, new Uint8Array(end.buffer, zip64 ? 0 : 76)], { type: 'application/zip' });
   }
 }
-
