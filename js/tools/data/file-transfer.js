@@ -10,6 +10,9 @@
  *    L'expéditeur voit la réception réelle (octets/fichiers reçus, `progress`/`done`) et ce que le destinataire a enregistré (`saved`).
  *  - Recevoir : saisie du code (ou lien `?transfer=CODE#file-transfer`) → liste → « Recevoir » → fichiers à enregistrer.
  *    Le destinataire choisit : ZIP (avec arborescence s'il y a des dossiers), « Enregistrer dans un dossier » (showDirectoryPicker), ou fichiers un par un.
+ *    « Recevoir dans un dossier » : dossier choisi avant, chaque fichier y est écrit pendant le transfert et compte comme enregistré.
+ *    ZIP et fichier seul : « Enregistrer sous » (showSaveFilePicker). Sans ces API (Firefox, Safari), téléchargement classique.
+ *    Un fichier déjà présent n'est jamais écrasé dans un dossier choisi (« nom (1).ext ») ; seul un fichier partiel de ce transfert est supprimé.
  *    La connexion reste ouverte après « done » pour remonter les enregistrements ; fermée à la prochaine connexion, à l'arrêt ou au démontage.
  *  - Aperçu (envoi et réception) : image, vidéo, audio, PDF, texte, dans une fenêtre modale (.file-preview).
  *  - Protocole (DataConnection `raw`) : messages texte JSON (list par lots, accept, file, end, done) + morceaux binaires (ArrayBuffer).
@@ -43,6 +46,7 @@ const WRITE_BATCH = 1024 * 1024;    // octets regroupés par écriture disque
 const SEGMENT = 16 * 1024 * 1024;   // un segment est fermé (ses fichiers deviennent prêts) au-delà de cette taille
 const FLOW_WINDOW = 32 * 1024 * 1024; // octets envoyés en avance sur l'écriture du destinataire
 const FLOW_STEP = 8 * 1024 * 1024;  // écriture signalée au moins tous les FLOW_STEP (doit rester < FLOW_WINDOW)
+const FREE_CAP = 10 * 1024 ** 3;     // Chrome n'annonce jamais plus de 10 Go libres, même s'il en reste davantage : espace alors inconnu
 const MEMORY_MAX = 1024 ** 3;       // au-delà, réception refusée si le disque manque de place (sinon : en mémoire)
 /** Extension → type MIME imposé à l'aperçu (jamais le type annoncé par l'expéditeur pour un <iframe>). */
 const PREVIEW_MIME = {
@@ -365,13 +369,16 @@ function onIncoming(d) {
   else if (f.held >= WRITE_BATCH) flushFile(f);
 }
 
-/** « photo.jpg » déjà proposé dans ce dossier → « photo (2).jpg » (sinon un fichier écraserait l'autre à l'enregistrement). */
+/** numbered('photo.jpg', 1) → « photo (1).jpg » ; 0 → nom inchangé. */
+const numbered = (name, n) => (n ? name.replace(/^([^]+?)(\.[^.]*)?$/, (_, base, ext = '') => `${base} (${n})${ext}`) : name);
+
+/** Nom libre dans ce dossier de la liste (sinon un fichier écraserait l'autre à l'enregistrement). */
 function uniqueName(name, dir) {
-  const [, base, ext] = name.match(/^([^]+?)(\.[^.]*)?$/);
-  let out = name;
-  for (let n = 2; s.names.has(`${dir}/${out}`.toLowerCase()); n++) out = `${base} (${n})${ext || ''}`;
-  s.names.add(`${dir}/${out}`.toLowerCase());
-  return out;
+  const key = (n) => `${dir}/${numbered(name, n)}`.toLowerCase();
+  let n = 0;
+  while (s.names.has(key(n))) n += 1;
+  s.names.add(key(n));
+  return numbered(name, n);
 }
 
 /** Fichier entièrement reçu : prêt tout de suite en mémoire, ou une fois écrit et fermé sur le disque. */
@@ -380,11 +387,10 @@ function endFile(f) {
   s.recvEnded += 1;
   const last = s.recvEnded === s.incoming.length;
   if (!s.disk) { readyFile(f, new Blob(f.parts)); return; }
-  if (f.held) flushFile(f);
-  if (!f.got) readyFile(f, new Blob());
+  if (f.held || !f.got) flushFile(f);
   onDisk(async (disk) => {
-    if (f.got) disk.seg.files.push(f);
-    if (last || disk.seg?.size >= SEGMENT) await closeSegment(disk);
+    disk.seg.files.push(f);
+    if (last || disk.seg.size >= disk.segment) await closeSegment(disk);
   });
 }
 
@@ -394,6 +400,7 @@ function readyFile(f, data) {
   f.url = URL.createObjectURL(f.blob);
   f.ok = f.blob.size === f.size;
   s.recvFiles += 1;
+  if (s.disk?.folder && f.ok) s.saved.add(f);
   touchRow(f);
   reportProgress();
   if (s.recvFiles === s.incoming.length) finishReceive();
@@ -405,33 +412,87 @@ function reportProgress() {
   if (t - s.lastReport < 500 && s.recvStored - s.reported < FLOW_STEP) return;
   s.lastReport = t; s.reported = s.recvStored;
   sendJson(s.rconn, { t: 'progress', got: s.recvStored, files: s.recvFiles });
+  if (s.disk?.folder) reportSaved();
 }
+const reportSaved = () => sendJson(s.rconn, { t: 'saved', n: s.saved.size });
 
-/* ---------- Stockage temporaire sur disque (OPFS) ---------- */
+/* ---------- Écriture sur l'appareil : stockage temporaire (OPFS) ou dossier choisi ---------- */
+
+/**
+ * Destination d'une réception. open(f) crée un fichier { handle, writer, dir? } ; `segment` : taille à partir de laquelle il est fermé (0 = un par fichier reçu) ;
+ * remove() : supprime le stockage temporaire (absent pour un dossier de l'utilisateur, jamais supprimé) ; `folder` : dossier choisi, sinon null.
+ */
+const newDisk = (props) => ({ folder: null, segment: 0, queue: Promise.resolve(), closed: false, seg: null, savings: [], busyUntil: 0, ...props });
 
 /** Dossier temporaire de cette réception, verrouillé tant que l'onglet vit ; null si le navigateur ne le permet pas. */
 async function openDisk() {
   if (!window.FileSystemFileHandle?.prototype.createWritable || !navigator.locks) return null;
-  const disk = { name: DISK_PREFIX + crypto.randomUUID(), root: null, dir: null, unlock: null, queue: Promise.resolve(), closed: false, seg: null, segs: 0 };
+  const name = DISK_PREFIX + crypto.randomUUID();
+  let unlock;
   try {
-    disk.root = await navigator.storage.getDirectory(); // refusé en navigation privée (Firefox)
+    const root = await navigator.storage.getDirectory(); // refusé en navigation privée (Firefox)
     await new Promise((resolve, reject) => {
-      navigator.locks.request(disk.name, () => new Promise((unlock) => { disk.unlock = unlock; resolve(); })).catch(reject);
+      navigator.locks.request(name, () => new Promise((release) => { unlock = release; resolve(); })).catch(reject);
     });
-    disk.dir = await disk.root.getDirectoryHandle(disk.name, { create: true });
-    return disk;
-  } catch { disk.unlock?.(); return null; }
+    const dir = await root.getDirectoryHandle(name, { create: true });
+    let n = 0;
+    return newDisk({
+      segment: SEGMENT,
+      open: async () => {
+        const handle = await dir.getFileHandle(String(n++), { create: true });
+        return { handle, writer: await handle.createWritable() };
+      },
+      remove: () => root.removeEntry(name, { recursive: true }).catch(() => { /* repris par sweepDisks */ }).then(unlock),
+    });
+  } catch { unlock?.(); return null; }
 }
 
-/** Enchaîne une opération disque ; la première erreur arrête la réception (fichiers déjà complets conservés). */
+/** Crée les fichiers reçus sous `root`, arborescence conservée, sans jamais toucher à un fichier déjà présent. */
+function folderWriter(root) {
+  const dirs = new Map([['', root]]);
+  const getDir = async (path) => {
+    if (dirs.has(path)) return dirs.get(path);
+    const cut = path.lastIndexOf('/');
+    const parent = await getDir(cut < 0 ? '' : path.slice(0, cut));
+    const handle = await parent.getDirectoryHandle(path.slice(cut + 1), { create: true });
+    dirs.set(path, handle);
+    return handle;
+  };
+  return async (f) => {
+    const dir = await getDir(f.dir);
+    let base = f.name;
+    for (let n = 0; ; n++) {
+      const name = numbered(base, n);
+      try { await dir.getFileHandle(name); } catch (e) {
+        if (e?.name === 'TypeMismatchError') continue; // un dossier porte ce nom
+        if (e?.name === 'TypeError' && base === f.name) { base = `_${base}_`; n = -1; continue; } // nom refusé par le navigateur (.lnk, CON…)
+        if (e?.name !== 'NotFoundError') throw e;
+        const handle = await dir.getFileHandle(name, { create: true });
+        try { return { handle, dir, writer: await handle.createWritable() }; } catch (err) { await dir.removeEntry(name).catch(() => {}); throw err; }
+      }
+    }
+  };
+}
+
+/** Abandonne un fichier en cours d'écriture ; dans un dossier de l'utilisateur, le fichier partiel est retiré. */
+async function discard({ handle, writer, dir }) {
+  await writer.abort().catch(() => {});
+  await dir?.removeEntry(handle.name).catch(() => {});
+}
+
+const diskError = (e) => {
+  if (e?.name === 'QuotaExceededError') return 'espace de stockage plein, libérez de la place';
+  if (e?.name === 'NotAllowedError') return 'accès refusé, autorisez l\'écriture ou choisissez un autre emplacement';
+  return e?.message || String(e);
+};
+
+/** Enchaîne une opération disque ; la première erreur arrête la réception (fichiers déjà prêts conservés). */
 function onDisk(op) {
   const { disk } = s;
   disk.queue = disk.queue.then(() => (disk.closed ? undefined : op(disk))).catch((e) => {
     if (disk.closed) return;
     closeReceive();
-    ui.setStatus(e?.name === 'QuotaExceededError'
-      ? 'Espace de stockage plein : réception arrêtée. Libérez de la place puis relancez le transfert.'
-      : `Écriture sur l'appareil impossible : réception arrêtée (${e?.message || e}).`, 'error');
+    ui.setStatus(`Réception arrêtée : ${diskError(e)}. Relancez ensuite le transfert.`, 'error');
   });
 }
 
@@ -440,10 +501,7 @@ function flushFile(f) {
   const { parts, held } = f;
   f.parts = []; f.held = 0;
   onDisk(async (disk) => {
-    if (!disk.seg) {
-      const handle = await disk.dir.getFileHandle(String(disk.segs++), { create: true });
-      disk.seg = { handle, writer: await handle.createWritable(), size: 0, files: [] };
-    }
+    disk.seg ??= { ...(await disk.open(f)), size: 0, files: [] };
     if (!f.stored) f.at = disk.seg.size;
     const data = new Uint8Array(held);
     let at = 0;
@@ -456,12 +514,13 @@ function flushFile(f) {
   });
 }
 
-/** Ferme le segment en cours : ses fichiers complets deviennent prêts. */
+/** Ferme le segment en cours : ses fichiers complets deviennent prêts (aucun : segment abandonné). */
 async function closeSegment(disk) {
   const { seg } = disk;
   if (!seg) return;
   disk.seg = null;
-  await seg.writer.close();
+  if (!seg.files.length) { await discard(seg); return; }
+  try { await seg.writer.close(); } catch (e) { await discard(seg); throw e; }
   const file = await seg.handle.getFile();
   if (disk.closed) return;
   for (const f of seg.files) readyFile(f, file.slice(f.at, f.at + f.got));
@@ -472,21 +531,18 @@ function stopDisk() {
   const { disk } = s;
   if (!disk || disk.closed) return;
   disk.closed = true;
-  disk.queue = disk.queue.then(() => disk.seg?.writer.abort()).catch(() => {});
+  disk.queue = disk.queue.then(() => disk.seg && discard(disk.seg));
 }
 
-/** Supprime le dossier temporaire. */
-function dropDisk() {
+/** Oublie la destination ; un stockage temporaire est supprimé, une fois finis les enregistrements qui le lisent. */
+async function dropDisk() {
   if (!s.disk) return;
   stopDisk();
   const { disk } = s;
   s.disk = null;
-  // shortcut: fin d'un téléchargement invisible pour la page, délai estimé (20 Mo/s + 30 s) ; à revoir si le navigateur l'expose un jour.
-  setTimeout(async () => {
-    await disk.queue;
-    try { await disk.root.removeEntry(disk.name, { recursive: true }); } catch { /* repris par sweepDisks */ }
-    disk.unlock();
-  }, s.savingUntil ? Math.max(0, s.savingUntil - Date.now()) + 30000 : 0);
+  await Promise.allSettled([disk.queue, ...disk.savings]);
+  // shortcut: fin d'un téléchargement classique invisible pour la page, délai estimé (20 Mo/s + 30 s) ; à revoir si le navigateur l'expose un jour.
+  setTimeout(() => disk.remove?.(), disk.busyUntil ? Math.max(0, disk.busyUntil - Date.now()) + 30000 : 0);
 }
 
 /** Supprime les dossiers laissés par des onglets fermés (verrou libre) ; ceux des onglets actifs sont intacts. */
@@ -503,25 +559,26 @@ async function sweepDisks() {
 
 /** Remonte le nombre de fichiers enregistrés par le destinataire. */
 function markSaved(files) {
-  if (!s) return;
-  files.forEach((f) => s.saved.add(f));
-  s.savingUntil = Math.max(Date.now(), s.savingUntil) + totalSize(files) / 20000;
-  sendJson(s.rconn, { t: 'saved', n: s.saved.size });
+  const current = files.filter((f) => f.blob); // vide si une autre réception a commencé entre-temps
+  if (!s || !current.length) return;
+  current.forEach((f) => s.saved.add(f));
+  reportSaved();
 }
 
-async function accept() {
+/** Démarre la réception, dans le dossier `root` s'il est donné. */
+async function accept(root) {
   if (!s || s.recvState !== 'offered' || !s.rconn) return;
   const conn = s.rconn;
   s.recvState = 'receiving';
   s.recvGot = 0; s.recvStored = 0; s.reported = 0; s.recvFiles = 0; s.recvEnded = 0; s.lastGot = 0; s.lastT = performance.now(); s.rate = 0; s.lastReport = 0;
   s.saved.clear();
   updateControls();
-  let disk = await openDisk();
+  let disk = root ? newDisk({ folder: root, open: folderWriter(root) }) : await openDisk();
   let free = Infinity;
-  if (disk) try { const e = await navigator.storage.estimate(); free = e.quota - e.usage; } catch { /* inconnu */ }
+  if (disk && !root) try { const e = await navigator.storage.estimate(); free = e.quota - e.usage; if (free >= FREE_CAP) free = Infinity; } catch { /* inconnu */ }
   const stale = s?.rconn !== conn || s.recvState !== 'receiving';
   if (disk && (stale || free < s.recvTotal)) {
-    disk.root.removeEntry(disk.name, { recursive: true }).catch(() => {}).then(disk.unlock);
+    disk.remove?.();
     disk = null;
   }
   if (stale) return;
@@ -533,16 +590,24 @@ async function accept() {
   s.disk = disk;
   sendJson(conn, { t: 'accept', flow: true });
   renderIncoming();
-  ui.setStatus('Réception en cours… Gardez cet onglet ouvert.');
+  ui.setStatus(`Réception ${root ? `dans « ${root.name} »` : 'en cours'}… Gardez cet onglet ouvert.`);
+}
+
+async function acceptInFolder() {
+  const root = await pick('showDirectoryPicker', { mode: 'readwrite' });
+  if (root) accept(root);
+  else if (s?.recvState === 'offered') ui.setStatus('Aucun dossier choisi. Les fichiers attendent toujours votre accord.');
 }
 
 function finishReceive() {
   s.recvState = 'done';
   sendJson(s.rconn, { t: 'done' });
+  const folder = s.disk?.folder;
+  if (folder) reportSaved();
   updateRows(); updateControls();
   // Connexion gardée ouverte : l'expéditeur y reçoit les enregistrements (`saved`).
   const bad = s.incoming.filter((f) => !f.ok).length;
-  ui.setStatus(bad ? `${bad} fichier(s) incomplet(s) : relancez le transfert.` : `Transfert terminé : ${s.incoming.length} fichier(s) à enregistrer.`, bad ? 'error' : 'success');
+  ui.setStatus(bad ? `${bad} fichier(s) incomplet(s) : relancez le transfert.` : `Transfert terminé : ${s.incoming.length} fichier(s) ${folder ? `enregistré(s) dans « ${folder.name} »` : 'à enregistrer'}.`, bad ? 'error' : 'success');
 }
 
 /** Ligne à rafraîchir (au plus toutes les UI_MS). */
@@ -551,71 +616,92 @@ function touchRow(f) {
   s.renderTimer ||= setTimeout(updateRows, UI_MS);
 }
 
-function saveFile(i) {
-  const f = s?.incoming[i];
-  if (!f?.url) return;
+/* ---------- Enregistrement ---------- */
+
+/** Sélecteur natif, à ouvrir dès le clic (geste exigé) ; null si l'utilisateur annule. */
+async function pick(picker, options) {
+  try { return await window[picker]({ id: 'wat-file-transfer', ...options }); }
+  catch (e) { if (e?.name === 'AbortError') return null; throw e; }
+}
+const canPick = (picker) => typeof window[picker] === 'function';
+
+/** Suit un enregistrement : ses données temporaires sont gardées jusqu'à la fin, ses erreurs affichées. */
+function saving(promise) {
+  s.disk?.savings.push(promise);
+  promise.catch((e) => ui?.setStatus(`Enregistrement impossible : ${diskError(e)}.`, 'error'));
+}
+
+/** Téléchargement classique lancé : garde ses données temporaires le temps estimé. */
+function downloading(disk, bytes) {
+  if (disk) disk.busyUntil = Math.max(Date.now(), disk.busyUntil) + bytes / 20000;
+}
+
+/** « Enregistrer sous » : emplacement demandé d'abord, contenu préparé ensuite ; false si annulé. */
+async function saveAs(suggestedName, getBlob) {
+  const handle = await pick('showSaveFilePicker', { suggestedName });
+  if (!handle) { ui?.setStatus('Enregistrement annulé.'); return false; }
+  const blob = await getBlob();
+  ui?.setStatus(`Enregistrement de « ${handle.name} »…`);
+  const writer = await handle.createWritable();
+  try { await writer.write(blob); await writer.close(); } catch (e) { await discard({ writer }); throw e; }
+  ui?.setStatus(`« ${handle.name} » enregistré.`, 'success');
+  return true;
+}
+
+function downloadFile(f) {
   const a = Object.assign(document.createElement('a'), { href: f.url, download: f.name });
   document.body.append(a); a.click(); a.remove();
+  downloading(s.disk, f.blob.size);
   markSaved([f]);
 }
 
-/** Tout enregistrer en fichiers individuels (téléchargements successifs, à plat). */
+async function saveFile(f) {
+  if (!f?.url) return;
+  const { blob } = f;
+  if (!canPick('showSaveFilePicker')) downloadFile(f);
+  else if (await saveAs(f.name, () => blob)) markSaved([f]);
+}
+
+/** Tout enregistrer en fichiers individuels (téléchargements successifs, à plat, sans fenêtre par fichier). */
 async function saveAll() {
-  if (!s) return;
   const st = s;
-  try {
-    for (let i = 0; i < st.incoming.length; i++) {
-      if (s !== st) return;
-      if (!st.incoming[i].blob) continue;
-      saveFile(i);
-      await new Promise((r) => setTimeout(r, 400)); // laisse le navigateur traiter chaque téléchargement
-    }
-  } catch (e) {
-    if (s === st) ui.setStatus(`Enregistrement impossible : ${e?.message || e}.`, 'error');
+  for (const f of st.incoming.filter((x) => x.blob)) {
+    if (s !== st || !f.blob) return;
+    downloadFile(f);
+    await new Promise((r) => setTimeout(r, 400)); // laisse le navigateur traiter chaque téléchargement
   }
 }
 
 async function saveToFolder(files) {
-  const st = s;
-  let root;
-  try { root = await window.showDirectoryPicker({ id: 'wat-file-transfer', mode: 'readwrite' }); }
-  catch (e) { if (e?.name === 'AbortError') { ui.setStatus('Enregistrement annulé.'); return; } throw e; }
-  if (s !== st) return;
-  ui.setStatus('Enregistrement dans le dossier choisi…');
-  const dirs = new Map([['', root]]);
-  const getDir = async (path) => {
-    if (dirs.has(path)) return dirs.get(path);
-    const cut = path.lastIndexOf('/');
-    const parent = await getDir(cut < 0 ? '' : path.slice(0, cut));
-    const handle = await parent.getDirectoryHandle(path.slice(cut + 1), { create: true });
-    dirs.set(path, handle);
-    return handle;
-  };
-  let n = 0;
-  for (const f of files) {
-    if (s !== st) return;
-    const fh = await (await getDir(f.dir)).getFileHandle(f.name, { create: true });
-    const w = await fh.createWritable();
-    await w.write(f.blob);
-    await w.close();
-    n += 1;
+  const items = files.map((f) => [f, f.blob]);
+  const root = await pick('showDirectoryPicker', { mode: 'readwrite' });
+  if (!root) { ui?.setStatus('Enregistrement annulé.'); return; }
+  ui?.setStatus('Enregistrement dans le dossier choisi…');
+  const open = folderWriter(root);
+  for (const [f, blob] of items) {
+    const out = await open(f);
+    try { await out.writer.write(blob); await out.writer.close(); } catch (e) { await discard(out); throw e; }
   }
   markSaved(files);
-  if (s === st) ui.setStatus(`${n} fichier(s) enregistré(s) dans « ${root.name} », arborescence conservée.`, 'success');
+  ui?.setStatus(`${items.length} fichier(s) enregistré(s) dans « ${root.name} »${files.some((f) => f.dir) ? ', arborescence conservée' : ''}.`, 'success');
 }
 
 async function saveZip(files) {
-  const st = s;
-  ui.setStatus('Création de l\'archive ZIP…');
-  const zip = new ZipWriter();
-  for (const f of files) {
-    await zip.add(f.dir ? `${f.dir}/${f.name}` : f.name, f.blob);
-    if (s !== st) return;
-  }
-  const blob = zip.finish();
+  const st = s, { disk } = s;
+  const entries = files.map((f) => [f.dir ? `${f.dir}/${f.name}` : f.name, f.blob]);
   const tops = new Set(files.map((f) => f.dir.split('/')[0]));
-  const top = tops.size === 1 ? [...tops][0] : '';
-  ui.download(blob, `${top || 'transfert'}.zip`, 'application/zip');
+  const name = `${(tops.size === 1 && [...tops][0]) || 'transfert'}.zip`;
+  const build = async () => {
+    ui?.setStatus('Création de l\'archive ZIP…');
+    const zip = new ZipWriter();
+    for (const [path, blob] of entries) await zip.add(path, blob);
+    return zip.finish();
+  };
+  if (canPick('showSaveFilePicker')) { if (await saveAs(name, build)) markSaved(files); return; }
+  const blob = await build();
+  if (s !== st) return;
+  ui.download(blob, name, 'application/zip');
+  downloading(disk, blob.size);
   markSaved(files);
 }
 
@@ -693,6 +779,7 @@ function closeReceive(keepFiles) {
     // Fichiers déjà complets conservés ; les morceaux d'un transfert interrompu sont libérés.
     s.incoming = s.incoming.filter((f) => f.url);
     s.incoming.forEach((f) => { f.parts = []; });
+    if (!s.incoming.length) dropDisk();
   }
   s.recvState = s.incoming.length ? 'done' : 'idle';
   if (keepFiles) renderIncomingSummary(); else renderIncoming();
@@ -722,8 +809,9 @@ function sendRow(f) {
 
 function recvRow(f) {
   const pct = f.size ? Math.min(100, (f.got / f.size) * 100) : (f.url ? 100 : 0);
-  const state = f.url ? (f.ok ? 'Prêt' : 'Incomplet') : s.recvState === 'receiving' ? `${Math.floor(pct)} %` : 'En attente';
-  const btn = f.url ? `<div class="ftx-file__actions">${previewButton('recv', f.name)}<button class="btn-secondary" type="button" data-save><i data-lucide="download"></i> Enregistrer</button></div>` : '';
+  const saved = s.disk?.folder; // déjà écrit dans le dossier choisi
+  const state = f.url ? (f.ok ? (saved ? 'Enregistré' : 'Prêt') : 'Incomplet') : s.recvState === 'receiving' ? `${Math.floor(pct)} %` : 'En attente';
+  const btn = f.url ? `<div class="ftx-file__actions">${previewButton('recv', f.name)}${saved ? '' : '<button class="btn-secondary" type="button" data-save><i data-lucide="download"></i> Enregistrer</button>'}</div>` : '';
   return `<article class="data-tools__part ftx-file"><div><strong>${escapeHtml(f.name)}</strong><span>${f.dir ? `${escapeHtml(f.dir)} · ` : ''}${formatBytes(f.size)} · ${state}</span></div>${btn}${s.recvState === 'receiving' || f.url ? progress(f.url ? 100 : pct) : ''}</article>`;
 }
 
@@ -851,17 +939,17 @@ function updateControls() {
   join.disabled = !s.ready || (rs !== 'idle' && rs !== 'done');
   q('[data-action="connect"]').disabled = !s.ready || (rs !== 'idle' && rs !== 'done');
   q('[data-action="accept"]').hidden = rs !== 'offered';
+  q('[data-action="accept-folder"]').hidden = rs !== 'offered' || !canPick('showDirectoryPicker');
   q('[data-action="cancel"]').hidden = !['connecting', 'offered', 'receiving'].includes(rs);
   const ready = s.incoming.filter((f) => f.blob);
   const tree = ready.some((f) => f.dir);
-  const picker = typeof window.showDirectoryPicker === 'function';
-  const done = rs === 'done';
+  const done = rs === 'done' && !s.disk?.folder; // dossier choisi avant : tout y est déjà
   // Le destinataire choisit : ZIP (arborescence si dossiers), dossier (Chrome / Edge), ou fichiers un par un.
   q('[data-action="save-all"]').hidden = !done || ready.length < 2;
   const zipBtn = q('[data-action="zip"]');
   zipBtn.hidden = !done || (!tree && ready.length < 2);
   zipBtn.lastChild.textContent = tree ? ' Télécharger en ZIP (arborescence)' : ' Télécharger en ZIP';
-  q('[data-action="save-folder"]').hidden = !done || !tree || !picker;
+  q('[data-action="save-folder"]').hidden = !done || !ready.length || !canPick('showDirectoryPicker');
 }
 
 /* ==========================================================================
@@ -911,6 +999,7 @@ const CONTENT = `
       </div>
       <div class="security-tools__actions">
         <button class="btn-primary" type="button" data-action="accept" hidden><i data-lucide="download"></i> Recevoir</button>
+        <button class="btn-secondary" type="button" data-action="accept-folder" hidden title="Les fichiers y sont écrits directement, arborescence conservée."><i data-lucide="folder-down"></i> Recevoir dans un dossier</button>
         <button class="btn-secondary" type="button" data-action="save-all" hidden><i data-lucide="download"></i><span> Tout enregistrer (fichiers séparés)</span></button>
         <button class="btn-secondary" type="button" data-action="zip" hidden><i data-lucide="file-archive"></i><span> Télécharger en ZIP</span></button>
         <button class="btn-secondary" type="button" data-action="save-folder" hidden title="Recrée l'arborescence dans un dossier de votre choix."><i data-lucide="folder-down"></i> Enregistrer dans un dossier</button>
@@ -945,7 +1034,7 @@ export function mount(container, ctx) {
     recvState: 'idle', rpeer: null, rconn: null, incoming: [], pending: [], cur: null,
     previewUrl: '', previewToken: 0,
     refused: 0, saved: new Set(), lastReport: 0,
-    shown: { send: 0, recv: 0 }, touched: new Set(), names: new Set(), disk: null, savingUntil: 0,
+    shown: { send: 0, recv: 0 }, touched: new Set(), names: new Set(), disk: null,
     recvTotal: 0, recvGot: 0, recvStored: 0, reported: 0, recvFiles: 0, recvEnded: 0, lastGot: 0, lastT: 0, rate: 0, renderTimer: 0, statsTimer: 0,
     zone: null,
   };
@@ -980,7 +1069,7 @@ export function mount(container, ctx) {
     const rm = e.target.closest('[data-remove]');
     if (rm && s.sendState === 'idle') { removeFile(rm); return; }
     const sv = e.target.closest('[data-save]');
-    if (sv) { saveFile(rowIndex(sv)); return; }
+    if (sv) { saving(saveFile(s.incoming[rowIndex(sv)])); return; }
     switch (e.target.closest('[data-action]')?.dataset.action) {
       case 'start': startSharing(); break;
       case 'stop': stopSharing(); break;
@@ -989,12 +1078,13 @@ export function mount(container, ctx) {
       case 'copy-link': await ui.copy(s.link, 'Lien copié.'); break;
       case 'connect': connect(); break;
       case 'accept': accept(); break;
-      case 'save-all': saveAll(); break;
-      case 'save-folder': saveToFolder(s.incoming.filter((f) => f.blob)).catch((err) => ui?.setStatus(`Enregistrement impossible : ${err?.message || err}.`, 'error')); break;
-      case 'zip': saveZip(s.incoming.filter((f) => f.blob)).catch((err) => ui?.setStatus(`Archive impossible : ${err?.message || err}.`, 'error')); break;
+      case 'accept-folder': acceptInFolder().catch((err) => ui?.setStatus(`Dossier inaccessible : ${diskError(err)}.`, 'error')); break;
+      case 'save-all': saving(saveAll()); break;
+      case 'save-folder': saving(saveToFolder(s.incoming.filter((f) => f.blob))); break;
+      case 'zip': saving(saveZip(s.incoming.filter((f) => f.blob))); break;
       case 'pick-folder': q('[data-folder-input]').click(); break;
       case 'close-preview': q('[data-preview-dialog]').close(); break;
-      case 'cancel': closeReceive(); ui.setStatus('Réception annulée.'); break;
+      case 'cancel': closeReceive(); ui.setStatus(`Réception annulée.${s.disk?.folder && s.incoming.length ? ` ${s.incoming.length} fichier(s) complet(s) gardé(s) dans « ${s.disk.folder.name} ».` : ''}`); break;
       default: break;
     }
   });

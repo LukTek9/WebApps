@@ -5,6 +5,7 @@
  * 1. 2500 petits fichiers et 2 gros : lignes ajoutées au défilement, retrait et aperçu du bon fichier.
  * 2. Réception sur disque (OPFS) puis en mémoire : contenus identiques, `done` après la dernière écriture, ZIP relu.
  * 3. Écriture impossible (quota) : message clair ; annulation ; dossiers temporaires supprimés, celui d'un onglet actif gardé.
+ * 4. Dossier de réception choisi avant ou après, « Enregistrer sous » : sélecteurs natifs simulés (non automatisables), dossiers et écritures réels (OPFS).
  * Nécessite le réseau (PeerJS, comme dans l'outil). Échec : code 1.
  */
 import { resolve } from 'node:path';
@@ -25,12 +26,29 @@ function pageHelpers(sendUrl, recvUrl) {
     document.body.append(el);
     const w = await wait(() => el.contentDocument.querySelector('[data-dropzone="send"] input') && el.contentWindow);
     w.HTMLAnchorElement.prototype.click = function () { (w.saved ??= []).push(this.download); }; // pas de vrai téléchargement
+    for (const k of ['showDirectoryPicker', 'showSaveFilePicker']) w[k] = undefined; // vraie fenêtre système : bloquerait le test
     const orig = w.URL.createObjectURL;
     w.URL.createObjectURL = (b) => { if (b.type === 'application/zip') w.zip = b; return orig(b); };
     T[name] = w;
     T[`${name}$`] = (sel) => w.document.querySelector(sel);
     return true;
   };
+  /** Remplace les sélecteurs natifs de B ; le « dossier de l'utilisateur » est un vrai dossier OPFS, vidé à chaque appel. */
+  T.pickers = async () => {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry('Mes photos', { recursive: true }).catch(() => {});
+    T.folder = await root.getDirectoryHandle('Mes photos', { create: true });
+    T.picked = [];
+    T.cancelPick = false;
+    const answer = (make) => async (o) => { T.picked.push(o.suggestedName ?? 'dossier'); if (T.cancelPick) throw new T.B.DOMException('annulé', 'AbortError'); return make(o); };
+    T.B.showDirectoryPicker = answer(() => T.folder);
+    T.B.showSaveFilePicker = answer((o) => T.folder.getFileHandle(o.suggestedName, { create: true }));
+  };
+  T.put = async (path, text) => { const segs = path.split('/'), name = segs.pop(); let d = T.folder; for (const x of segs) d = await d.getDirectoryHandle(x, { create: true }); const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close(); };
+  T.tree = async (dir = T.folder, at = '') => { const out = {}; for await (const [k, h] of dir.entries()) { if (h.kind === 'directory') Object.assign(out, await T.tree(h, `${at}${k}/`)); else try { out[at + k] = await h.getFile(); } catch { /* supprimé entre-temps */ } } return out; };
+  T.same = async (a, b) => { if (a?.size !== b?.size) return false; const [x, y] = await Promise.all([a, b].map(async (z) => new Uint8Array(await z.arrayBuffer()))); return x.every((v, i) => v === y[i]); };
+  T.visible = () => [...T.B.document.querySelectorAll('[data-action]')].filter((b) => !b.hidden && /accept|save|zip/.test(b.dataset.action)).map((b) => b.dataset.action).join();
+  T.click = (action) => T.B$(`[data-action="${action}"]`).click();
   T.reset = async () => { document.body.replaceChildren(); await T.open('A', sendUrl); await T.open('B', recvUrl); return true; };
   T.make = (n, size, name) => { const u = new Uint8Array(size); for (let i = 0; i < size; i += 997) u[i] = (i / 997 + n * 31) & 255; const f = new File([u], name.split('/').pop(), { type: 'image/jpeg' }); Object.defineProperty(f, 'relativePath', { value: name }); return f; };
   T.add = (files) => { const input = T.A$('[data-folder-input]'); Object.defineProperty(input, 'files', { value: files, configurable: true }); input.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -156,6 +174,22 @@ try {
     });
     check(quota.kept === 'ok.jpg', `espace plein signalé, fichier complet gardé (${JSON.stringify(quota)})`);
 
+    const space = await run(async () => {
+      const out = [], GB = 1024 ** 3, block = new Blob([new Uint8Array(2 ** 26)]);
+      for (const free of [2 * GB, 10 * GB]) { // 10 Go : plafond annoncé par Chrome, pas l'espace réel
+        await T.reset();
+        T.B.navigator.storage.estimate = async () => ({ quota: free + 5, usage: 5 });
+        T.add([new File(Array(170).fill(block), 'gros.bin')]);
+        await T.join(await T.share());
+        T.accept();
+        await T.wait(() => /insuffisant|en cours/.test(T.status('B')));
+        out.push(T.status('B'), T.visible());
+        T.click('cancel');
+      }
+      return out;
+    });
+    check(/^Espace insuffisant/.test(space[0]) && space[1] === 'accept' && /en cours/.test(space[2]), `espace libre vérifié avant de recevoir (${JSON.stringify(space)})`);
+
     const cut = await run(async () => {
       await T.reset();
       T.files = [T.make(1, 3000, 'un.jpg'), T.make(2, 4000, 'deux.jpg'), T.make(3, 200e6, 'gros.bin')];
@@ -194,6 +228,127 @@ try {
     });
     check(cancel.status === 'Réception annulée.' && cancel.rows === 0 && cancel.dirs === 'wat-transfer-actif', `annulation et ménage du disque (${JSON.stringify(cancel)})`);
 
+    const folder = await run(async () => {
+      await T.reset(); await T.pickers();
+      await T.put('photos/a.jpg', 'déjà là');
+      T.files = [...Array.from({ length: 60 }, (_, i) => T.make(i, 2000 + i, `photos/${i % 2}/IMG_${i}.jpg`)), T.make(1, 3000, 'photos/a.jpg'), T.make(2, 3001, 'photos/A.jpg'), T.make(3, 0, 'photos/vide.txt'), T.make(4, 30e6 + 5, 'film.mp4')];
+      T.add(T.files);
+      await T.join(await T.share());
+      const out = { offered: T.visible() };
+      T.cancelPick = true; T.click('accept-folder');
+      await T.wait(() => /Aucun dossier/.test(T.status('B')));
+      out.afterCancel = T.visible();
+      T.cancelPick = false; T.click('accept-folder');
+      await T.wait(() => /Tout reçu.*enregistré : tout/.test(T.A$('[data-receivers]').textContent));
+      Object.assign(out, { status: T.status('B'), done: T.visible(), saveButtons: T.B.document.querySelectorAll('[data-save]').length, temp: (await T.dirs()).length });
+      const tree = await T.tree();
+      out.count = Object.keys(tree).length;
+      out.kept = await tree['photos/a.jpg'].text();
+      out.bad = 0;
+      for (const f of T.files) if (!(await T.same(f, tree[f.relativePath.replace(/a\.jpg$/i, (x) => `${x[0]} (1).jpg`)]))) out.bad += 1;
+      T.B$('[data-recv-files]').children[3].querySelector('[data-preview]').click();
+      await T.wait(() => T.B$('[data-preview-body] img, [data-preview-body] p'));
+      out.preview = T.B$('[data-preview-name]').textContent;
+      T.B.location.hash = '#';
+      await new Promise((r) => setTimeout(r, 500));
+      out.afterUnmount = Object.keys(await T.tree()).length;
+      return out;
+    });
+    check(folder.offered === 'accept,accept-folder' && folder.afterCancel === folder.offered && folder.done === '' && folder.saveButtons === 0, `dossier choisi avant : boutons, annulation du sélecteur (${JSON.stringify(folder)})`);
+    check(folder.count === 65 && folder.kept === 'déjà là' && folder.bad === 0 && folder.temp === 0 && folder.afterUnmount === 65, 'dossier choisi avant : contenus identiques, rien d\'écrasé ni de supprimé');
+
+    const partial = await run(async () => {
+      const out = {};
+      for (const how of ['cancel', 'stop', 'unmount']) {
+        await T.reset(); await T.pickers();
+        await T.put('gros.bin', 'à moi');
+        T.files = [T.make(1, 4000, 'un.jpg'), T.make(2, 200e6, 'gros.bin')];
+        T.add(T.files);
+        await T.join(await T.share());
+        T.click('accept-folder');
+        await T.wait(() => /[1-9]\d* %/.test(T.B$('[data-recv-summary]').textContent));
+        const during = Object.keys(await T.tree()).sort().join();
+        if (how === 'cancel') T.click('cancel'); else if (how === 'stop') T.A$('[data-action="stop"]').click(); else T.B.location.hash = '#';
+        let tree;
+        for (let i = 0; i < 100; i++) { tree = await T.tree(); if (Object.keys(tree).length === 2) break; await new Promise((r) => setTimeout(r, 50)); }
+        out[how] = [during, Object.keys(tree).sort().join(), await tree['gros.bin'].text(), await T.same(T.files[0], tree['un.jpg']), how === 'unmount' ? '' : T.status('B')];
+      }
+      return out;
+    });
+    check(Object.values(partial).every((x) => x[0].includes('gros (1).bin') && x[1] === 'gros.bin,un.jpg' && x[2] === 'à moi' && x[3]), `dossier : fichier partiel retiré, le reste gardé (${JSON.stringify(partial)})`);
+
+    const denied = await run(async () => {
+      const out = {};
+      for (const name of ['NotAllowedError', 'QuotaExceededError']) {
+        await T.reset(); await T.pickers();
+        const proto = T.folder.constructor.prototype, get = proto.getFileHandle; // OPFS partagé par les cadres : prototype de cette page
+        let n = 0;
+        T.folder.getFileHandle = function (k, o) { if (o?.create && (n += 1) > 1) return Promise.reject(new DOMException('x', name)); return get.call(this, k, o); };
+        T.files = [T.make(1, 4000, 'un.jpg'), T.make(2, 5000, 'deux.jpg'), T.make(3, 5000, 'trois.jpg')];
+        T.add(T.files);
+        await T.join(await T.share());
+        T.click('accept-folder');
+        await T.wait(() => /arrêtée/.test(T.status('B')));
+        out[name] = [T.status('B'), Object.keys(await T.tree()).join()];
+      }
+      return out;
+    });
+    check(/accès refusé/.test(denied.NotAllowedError[0]) && /plein/.test(denied.QuotaExceededError[0]) && Object.values(denied).every((x) => x[1] === 'un.jpg'), `dossier : accès refusé et disque plein signalés (${JSON.stringify(denied)})`);
+
+    const after = await run(async () => {
+      await T.reset(); await T.pickers();
+      await T.put('seul.jpg', 'ancien');
+      T.files = [T.make(1, 4000, 'seul.jpg')];
+      T.add(T.files);
+      await T.join(await T.share());
+      T.accept();
+      await T.wait(() => T.A$('[data-receivers]').textContent.includes('Tout reçu'));
+      const out = { one: T.visible() };
+      T.cancelPick = true; T.click('save-folder');
+      await T.wait(() => /annulé/.test(T.status('B')));
+      T.cancelPick = false; T.click('save-folder');
+      await T.wait(() => /enregistré\(s\) dans/.test(T.status('B')));
+      let tree = await T.tree();
+      out.folder = [Object.keys(tree).sort().join(), await tree['seul.jpg'].text(), await T.same(T.files[0], tree['seul (1).jpg'])];
+      // Plusieurs fichiers : « Enregistrer sous » pour un fichier et le ZIP, aucune fenêtre pour « Tout enregistrer ».
+      await T.reset(); await T.pickers();
+      T.files = Array.from({ length: 5 }, (_, i) => T.make(i, 1e6 + i, `IMG_${i}.jpg`));
+      T.add(T.files);
+      await T.join(await T.share());
+      T.accept();
+      await T.wait(() => T.A$('[data-receivers]').textContent.includes('Tout reçu'));
+      out.many = T.visible();
+      T.cancelPick = true; T.click('zip');
+      await T.wait(() => /annulé/.test(T.status('B')));
+      T.cancelPick = false; T.picked = [];
+      T.B$('[data-recv-files]').children[2].querySelector('[data-save]').click();
+      await T.wait(() => /IMG_2.*enregistré/.test(T.status('B')));
+      T.click('zip');
+      T.B.location.hash = '#'; // outil quitté pendant l'écriture : le ZIP demandé est quand même terminé
+      let zip;
+      for (let i = 0; i < 100 && !zip?.size; i++) { await new Promise((r) => setTimeout(r, 50)); zip = (await T.tree())['transfert.zip']; }
+      tree = await T.tree();
+      const entries = await T.unzip(zip);
+      out.picked = T.picked.join();
+      out.saveAs = [await T.same(T.files[2], tree['IMG_2.jpg']), entries.size, (await Promise.all(T.files.map((f) => T.same(f, entries.get(f.name))))).every(Boolean)];
+      return out;
+    });
+    check(after.one === 'save-folder' && after.many === 'save-all,zip,save-folder', `à la fin : dossier toujours proposé (${after.one} ; ${after.many})`);
+    check(after.folder.join('|') === 'seul (1).jpg,seul.jpg|ancien|true' && after.picked === 'IMG_2.jpg,transfert.zip' && after.saveAs.join() === 'true,5,true', `enregistrement dans un dossier et « Enregistrer sous » (${JSON.stringify(after)})`);
+
+    const all = await run(async () => {
+      await T.reset(); await T.pickers();
+      T.files = [T.make(1, 4000, 'a.jpg'), T.make(2, 5000, 'b.jpg')];
+      T.add(T.files);
+      await T.join(await T.share());
+      T.accept();
+      await T.wait(() => T.A$('[data-receivers]').textContent.includes('Tout reçu'));
+      T.click('save-all');
+      await T.wait(() => T.B.saved?.length === 2);
+      return { picked: T.picked.length, saved: T.B.saved.join() };
+    });
+    check(all.picked === 0 && all.saved === 'a.jpg,b.jpg', `« Tout enregistrer » sans fenêtre (${JSON.stringify(all)})`);
+
     const memory = await run(async () => {
       await T.reset();
       T.B.navigator.storage.getDirectory = () => Promise.reject(new DOMException('refusé', 'SecurityError')); // navigation privée
@@ -206,9 +361,9 @@ try {
       box.scrollTop = box.scrollHeight;
       await T.wait(() => box.children.length === 100);
       box.children[77].querySelector('[data-save]').click();
-      return { save: T.B.saved.at(-1), ...(await T.zipDiff(T.files)) };
+      return { buttons: T.visible(), save: T.B.saved.at(-1), ...(await T.zipDiff(T.files)) };
     });
-    check(memory.bad === 0 && memory.entries === 121 && memory.save === 'IMG_77.jpg', `repli en mémoire (${JSON.stringify(memory)})`);
+    check(memory.bad === 0 && memory.entries === 121 && memory.save === 'IMG_77.jpg' && memory.buttons === 'save-all,zip', `repli en mémoire (${JSON.stringify(memory)})`);
   }
 } catch (e) {
   check(false, e.message);
