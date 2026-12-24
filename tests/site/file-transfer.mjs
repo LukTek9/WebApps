@@ -175,6 +175,26 @@ try {
     });
     check(slow.ahead < 34e6 && slow.written === 60010001 && slow.bad === 0, `disque lent : avance de l'expéditeur bornée (${JSON.stringify(slow)})`);
 
+    // Téléphone : chaque lecture de fichier coûte cher, quelle que soit sa taille.
+    const reads = await run(async () => {
+      await T.reset();
+      T.files = [T.make(1, 40e6 + 3, 'film.mp4'), T.make(0, 0, 'vide.txt'), ...Array.from({ length: 10 }, (_, i) => T.make(i, 4e6 + i, `IMG_${i}.jpg`))];
+      let n = 0;
+      for (const f of T.files) {
+        const slice = f.slice;
+        f.slice = function (...a) { const b = slice.apply(this, a), read = b.arrayBuffer; b.arrayBuffer = async () => { n += 1; await new Promise((r) => setTimeout(r, 300)); return read.call(b); }; return b; };
+      }
+      T.add(T.files);
+      await T.join(await T.share());
+      const t = performance.now();
+      T.accept();
+      await T.wait(() => T.A$('[data-receivers]').textContent.includes('Tout reçu'), 30000);
+      const out = { ms: Math.round(performance.now() - t), reads: n };
+      T.files.forEach((f) => { delete f.slice; });
+      return { ...out, ...(await T.zipDiff(T.files)) };
+    });
+    check(reads.reads < 30 && reads.bad === 0 && reads.entries === 12, `lectures lentes : peu de lectures, contenus identiques (${JSON.stringify(reads)})`);
+
     const quota = await run(async () => {
       await T.reset();
       let n = 0;

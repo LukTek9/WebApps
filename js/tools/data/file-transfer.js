@@ -36,6 +36,8 @@ const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sans 0/O, 1/I/L
 const CODE_LEN = 6;
 const CONNECT_TIMEOUT_MS = 20000;
 const CHUNK = 64 * 1024;            // taille d'un morceau (plafonnée par maxMessageSize du canal)
+const READ_BLOCK = 4 * 1024 * 1024; // lecture des fichiers à envoyer : par gros blocs, chaque lecture pouvant être lente sur un téléphone
+const READ_AHEAD = 4;               // blocs lus d'avance, en parallèle
 const BUFFER_HIGH = 8 * 1024 * 1024; // pause de lecture au-delà
 const BUFFER_LOW = 1024 * 1024;      // reprise sous ce seuil
 const UI_MS = 250;
@@ -249,6 +251,21 @@ function onReceiverConnect(conn) {
   conn.on('error', drop);
 }
 
+/** Découpe les fichiers en blocs ; la lecture d'un bloc démarre quand il est demandé (fichier vide : un bloc vide). */
+function* readBlocks(files) {
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    let off = 0;
+    do {
+      const end = Math.min(off + READ_BLOCK, f.size);
+      const read = f.slice(off, end).arrayBuffer();
+      read.catch(() => { /* erreur traitée par sendAll, si ce bloc est atteint */ });
+      yield { f, i, read, first: !off, last: end >= f.size };
+      off = end;
+    } while (off < f.size);
+  }
+}
+
 async function sendAll(r) {
   const st = s;
   r.state = 'sending'; r.lastT = performance.now();
@@ -257,19 +274,23 @@ async function sendAll(r) {
   const max = Number(r.conn.peerConnection?.sctp?.maxMessageSize) || 0;
   const chunk = max > 1024 ? Math.min(CHUNK, max - 64) : 16 * 1024;
   try {
-    for (let i = 0; i < st.files.length; i++) {
-      const f = st.files[i];
-      if (!sendJson(r.conn, { t: 'file', i, name: f.name, size: f.size, type: f.type })) throw new Error('canal fermé');
-      for (let off = 0; off < f.size; off += chunk) {
+    const blocks = readBlocks(st.files), ahead = [];
+    for (;;) {
+      while (ahead.length < READ_AHEAD) { const next = blocks.next(); if (next.done) break; ahead.push(next.value); }
+      if (!ahead.length) break;
+      const { f, i, read, first, last } = ahead.shift();
+      const buf = await read;
+      if (first && !sendJson(r.conn, { t: 'file', i, name: f.name, size: f.size, type: f.type })) throw new Error('canal fermé');
+      for (let off = 0; off < buf.byteLength; off += chunk) {
         if (s !== st || r.closed || dc?.readyState !== 'open') throw new Error('canal fermé');
         await drain(dc);
         while (r.flow && !r.closed && r.sent - r.recv > FLOW_WINDOW) await new Promise((resolve) => { r.wake = resolve; });
-        const buf = await f.slice(off, off + chunk).arrayBuffer();
         if (s !== st || r.closed || dc.readyState !== 'open') throw new Error('canal fermé');
-        r.conn.send(buf);
-        r.sent += buf.byteLength;
+        const part = new Uint8Array(buf, off, Math.min(chunk, buf.byteLength - off));
+        r.conn.send(part);
+        r.sent += part.byteLength;
       }
-      if (!sendJson(r.conn, { t: 'end', i })) throw new Error('canal fermé');
+      if (last && !sendJson(r.conn, { t: 'end', i })) throw new Error('canal fermé');
     }
     r.state = 'sent';
   } catch {
