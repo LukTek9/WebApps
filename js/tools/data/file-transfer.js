@@ -47,8 +47,7 @@ const WRITE_BATCH = 1024 * 1024;    // octets regroupés par écriture disque
 const SEGMENT = 16 * 1024 * 1024;   // un segment est fermé (ses fichiers deviennent prêts) au-delà de cette taille
 const FLOW_WINDOW = 32 * 1024 * 1024; // octets envoyés en avance sur l'écriture du destinataire
 const FLOW_STEP = 8 * 1024 * 1024;  // écriture signalée au moins tous les FLOW_STEP (doit rester < FLOW_WINDOW)
-const FREE_CAP = 10 * 1024 ** 3;     // Chrome n'annonce jamais plus de 10 Go libres, même s'il en reste davantage : espace alors inconnu
-const MEMORY_MAX = 1024 ** 3;       // au-delà, réception refusée si le disque manque de place (sinon : en mémoire)
+const MEMORY_MAX = 1024 ** 3;       // en dessous, réception en mémoire si le disque manque de place ; au-delà, toujours sur disque
 /** Extension → type MIME imposé à l'aperçu (jamais le type annoncé par l'expéditeur pour un <iframe>). */
 const PREVIEW_MIME = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
@@ -566,6 +565,11 @@ function markSaved(files) {
   reportSaved();
 }
 
+/** Espace annoncé par le navigateur, indicatif : Chrome n'annonce jamais plus de 10 Go, même s'il en reste davantage. */
+async function freeSpace() {
+  try { const e = await navigator.storage.estimate(); return e.quota - e.usage; } catch { return Infinity; }
+}
+
 /** Démarre la réception, dans le dossier `root` s'il est donné. */
 async function accept(root) {
   if (!s || s.recvState !== 'offered' || !s.rconn) return;
@@ -575,23 +579,23 @@ async function accept(root) {
   s.saved.clear();
   updateControls();
   let disk = root ? newDisk({ folder: root, open: folderWriter(root) }) : await openDisk();
-  let free = Infinity;
-  if (disk && !root) try { const e = await navigator.storage.estimate(); free = e.quota - e.usage; if (free >= FREE_CAP) free = Infinity; } catch { /* inconnu */ }
+  let free = disk && !root ? await freeSpace() : Infinity;
+  if (free < s?.recvTotal && s.recvTotal > MEMORY_MAX) {
+    // Firefox plafonne un site à 10 Go, sauf stockage persistant (accord demandé à l'utilisateur).
+    ui.setStatus('Gros transfert : si le navigateur le demande, autorisez le stockage persistant pour lever sa limite d\'espace.');
+    await navigator.storage.persist?.().catch(() => { /* refusé : on reçoit quand même */ });
+    free = await freeSpace();
+  }
   const stale = s?.rconn !== conn || s.recvState !== 'receiving';
-  if (disk && (stale || free < s.recvTotal)) {
+  if (disk && (stale || (free < s.recvTotal && s.recvTotal <= MEMORY_MAX))) {
     disk.remove?.();
     disk = null;
   }
   if (stale) return;
-  if (free < s.recvTotal && s.recvTotal > MEMORY_MAX) {
-    s.recvState = 'offered'; updateControls();
-    ui.setStatus(`Espace insuffisant : ${formatBytes(s.recvTotal)} à recevoir, ${formatBytes(Math.max(0, free))} disponibles pour ce site. Libérez de la place ou recevez en plusieurs fois.`, 'error');
-    return;
-  }
   s.disk = disk;
   sendJson(conn, { t: 'accept', flow: true });
   renderIncoming();
-  ui.setStatus(`Réception ${root ? `dans « ${root.name} »` : 'en cours'}… Gardez cet onglet ouvert.`);
+  ui.setStatus(`Réception ${root ? `dans « ${root.name} »` : 'en cours'}… Gardez cet onglet ouvert.${disk && free < s.recvTotal ? ` Le navigateur annonce ${formatBytes(Math.max(0, free))} libres : si la place manque, la réception s'arrêtera et les fichiers déjà complets seront gardés.` : ''}`);
 }
 
 async function acceptInFolder() {

@@ -193,19 +193,21 @@ try {
 
     const space = await run(async () => {
       const out = [], GB = 1024 ** 3, block = new Blob([new Uint8Array(2 ** 26)]);
-      for (const free of [2 * GB, 10 * GB]) { // 10 Go : plafond annoncé par Chrome, pas l'espace réel
+      for (const granted of [false, true]) { // stockage persistant refusé, puis accordé
         await T.reset();
+        let free = 10 * GB;
         T.B.navigator.storage.estimate = async () => ({ quota: free + 5, usage: 5 });
+        T.B.navigator.storage.persist = async () => { if (granted) free = 100 * GB; return granted; };
         T.add([new File(Array(170).fill(block), 'gros.bin')]);
         await T.join(await T.share());
         T.accept();
-        await T.wait(() => /insuffisant|en cours/.test(T.status('B')));
-        out.push(T.status('B'), T.visible());
+        await T.wait(() => /en cours/.test(T.status('B')));
+        out.push(T.status('B'));
         T.click('cancel');
       }
       return out;
     });
-    check(/^Espace insuffisant/.test(space[0]) && space[1] === 'accept' && /en cours/.test(space[2]), `espace libre vérifié avant de recevoir (${JSON.stringify(space)})`);
+    check(/10 Go libres/.test(space[0]) && !/libres/.test(space[1]), `aucune limite de taille : réception lancée même au-delà de l'espace annoncé (${JSON.stringify(space)})`);
 
     const cut = await run(async () => {
       await T.reset();
